@@ -112,6 +112,15 @@ async function notifyAdmins(db,env,user) {
   if(admins.results.length) await db.batch(admins.results.map(a=>queuedMail(db,{id:'registration:'+user.id+':'+a.id,email:a.email,subject:'בקשת הרשמה חדשה — בית המדרש',text:message})));
   await flushMail(db,env);
 }
+async function notifyPendingRegistrations(db,env,admin) {
+  if(admin.role!=='admin'||admin.status!=='approved'||admin.email_verified_at) return;
+  const pending=await db.prepare("SELECT display_name,handle,email_verified_at FROM users WHERE role='member' AND status='pending' ORDER BY created_at DESC LIMIT 100").all();
+  if(!pending.results.length) return;
+  const details=pending.results.map(u=>`${u.display_name} (${u.handle}) — ${u.email_verified_at?'מייל מאומת':'ממתין לאימות מייל'}`).join('\n');
+  const message=`כתובת המייל שלך אומתה. מעתה יישלחו אליך התראות על בקשות הרשמה חדשות.\n\nבקשות הרשמה שממתינות כבר לאישור (עד 100 בקשות):\n${details}\n\nלניהול הבקשות:\n${checkMail(env).origin}/`;
+  await queuedMail(db,{id:'pending-registrations:'+admin.id+':'+await sha(admin.email),email:admin.email,subject:'בקשות הרשמה ממתינות — בית המדרש',text:message}).run();
+  await flushMail(db,env);
+}
 async function readBody(req) {
   if (!req.headers.get('Content-Type')?.toLowerCase().startsWith('application/json')) fail(415, 'נדרש תוכן JSON.');
   const reader = req.body?.getReader();
@@ -213,6 +222,8 @@ async function api(req, env) {
     operations.push(db.prepare('DELETE FROM account_tokens WHERE token_hash=?').bind(digest));
     const results=await db.batch(operations);
     if(!results[0].meta.changes) fail(400,'הקישור כבר נוצל או שפג תוקפו.');
+    // Registrations made before an admin verified their email must not disappear silently.
+    await notifyPendingRegistrations(db,env,target);
     return json({ok:true});
   }
   if(path==='email/resend') {
