@@ -31,6 +31,7 @@ test('Deployment helper signs in, creates and binds D1, migrates, deploys, and p
     else output=JSON.stringify(s.db?[{name:'beit-hamidrash-db',uuid:'11111111-2222-3333-4444-555555555555'}]:[]);
    }
    if(args[0]==='d1'&&args[1]==='create') s.db=true;
+   if(args[0]==='d1'&&args[1]==='export') output='https://private-backup.example.test/?X-Amz-Signature=test-only-signature';
    if(args[0]==='secret'&&args[1]==='list') output=JSON.stringify(s.secret?[{name:'ADMIN_SETUP_CODE',type:'secret_text'}]:[]);
    if(args[0]==='secret'&&args[1]==='put'&&args[2]==='ADMIN_SETUP_CODE') {s.secret=true;s.secretHash=crypto.createHash('sha256').update(fs.readFileSync(0,'utf8').trim()).digest('hex');}
    fs.writeFileSync(file,JSON.stringify(s));if(output)process.stdout.write(output);process.exit(status);
@@ -47,6 +48,7 @@ test('Deployment helper signs in, creates and binds D1, migrates, deploys, and p
   const key=codeFile.trim().split('\n').at(-1);assert.equal(key.length,64);
   assert.equal(createHash('sha256').update(key).digest('hex'),state.secretHash);
   assert(!result.stdout.includes(key),'Setup secret must not be printed');
+  assert(!result.stdout.includes('X-Amz-Signature'),'Signed backup download links must not be printed in public CI logs');
   // Simulate a fresh extraction with a database already created by a prior attempt.
   copyInstallConfig(dir);
   result=run(true);assert.equal(result.status,0,result.stderr);

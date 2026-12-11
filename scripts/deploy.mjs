@@ -75,7 +75,9 @@ try {
  const answer=await confirm('לפרוס את האתר בחשבון זה? הקלד yes לאישור: ');
  if(answer.trim()!=='yes') throw Error('הפריסה בוטלה.');
  mkdirSync('backups',{recursive:true});
- run(['d1','export','DB','--remote','--output','backups/before-update-'+Date.now()+'.sql']);
+ // Export output includes a signed download URL. Keep it out of public CI logs.
+ capture(['d1','export','DB','--remote','--output','backups/before-update-'+Date.now()+'.sql']);
+ console.log('Database backup saved locally; download credentials omitted from logs.');
  run(['d1','migrations','apply','DB','--remote',...(automatic?['--force']:[])]);
  run(['deploy']);
  if(process.env[mailKey]) run(['secret','put',mailKey],{input:process.env[mailKey]+'\n',encoding:'utf8',stdio:['pipe','inherit','inherit']});
