@@ -369,6 +369,12 @@ async function api(req, env) {
 
 export default {
   async fetch(req, env) {
+    const incoming=new URL(req.url);
+    // Keep old links working while the Pages service binding retains its own URL.
+    if(incoming.hostname.endsWith('.workers.dev') && env.APP_ORIGIN) {
+      const canonical=new URL(env.APP_ORIGIN);
+      if(canonical.origin!==incoming.origin) return Response.redirect(canonical.origin+incoming.pathname+incoming.search,308);
+    }
     const isApi=new URL(req.url).pathname.startsWith('/api/');
     let response;
     try { response=isApi?await api(req,env):await env.ASSETS.fetch(req); }
