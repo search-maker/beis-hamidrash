@@ -1,0 +1,254 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
+import { createFixture as instance, setupCode, mailboxes, emailToken } from './fixture.mjs';
+const pass='test-only-password-123';
+const catalog=JSON.parse(readFileSync('src/catalog.json','utf8'));
+const bid=Object.keys(catalog.branches)[0];
+const otherBid=Object.keys(catalog.branches)[1];
+const side=catalog.branches[bid].sides[0];
+function client(mf,ip='192.0.2.1',autoVerify=true) {
+ let cookie='';
+ return {
+  get cookie(){return cookie;},
+  async call(path,method='GET',body,options={}) {
+   const headers={'CF-Connecting-IP':ip,...(cookie?{Cookie:cookie}:{}),...(body!==undefined?{'Content-Type':'application/json',Origin:'https://example.test'}:{}),...options.headers};
+   const response=await mf.dispatchFetch('https://example.test/api/'+path,{method,headers,body:body===undefined?undefined:JSON.stringify(body)});
+   const set=response.headers.get('Set-Cookie');if(set) cookie=set.split(';')[0];
+   const data=await response.json();
+   if(path==='register' && response.status===200 && autoVerify){
+    const token=mailboxes.get(mf).findLast(m=>m.to[0].email===body.email.toLowerCase()&&m.textContent.includes('#verify-email/'))?.textContent.match(/#verify-email\/([a-f0-9]{64})/)?.[1];
+    assert(token,'Registration must send verification email');
+    assert.equal((await this.call('email/verify','POST',{token})).status,200);
+    data.me=(await this.call('me')).data.me;
+   }
+   return {status:response.status,data,headers:response.headers};
+  }
+ };
+}
+const registration=(h,extra={})=>({name:h,handle:h,email:h+'@example.test',password:pass,accept:true,...extra});
+const position=(extra={})=>({branchId:bid,side,thesis:'עמדה לבדיקה',evidence:'ראיה',rebuttal:'דיון',sources:['מקור'],status:'open',expectedUpdatedAt:null,...extra});
+
+test('Real Workers + D1 registration, permissions, content, and recovery',async t=>{
+ const {mf,db}=await instance();t.after(()=>mf.dispose());
+ const owner=client(mf,'192.0.2.1'), member=client(mf,'192.0.2.2'), visitor=client(mf,'192.0.2.3');
+ let uid,pid,recoveryCode,ownerId;
+ await t.test('owner setup is protected, and public data contains no credentials',async()=>{
+  assert.equal((await visitor.call('me')).data.ownerReady,false);
+  assert.equal((await owner.call('register','POST',registration('owner'))).status,400);
+  assert.equal((await owner.call('register','POST',registration('owner',{adminCode:'wrong'}))).status,403);
+  const r=await owner.call('register','POST',registration('owner',{adminCode:setupCode}));
+  assert.equal(r.status,200);assert.equal(r.data.me.role,'admin');ownerId=r.data.me.id;
+  assert.match(r.headers.get('Set-Cookie'),/HttpOnly; SameSite=Strict; Path=\/; Max-Age=604800; Secure/);
+  assert.equal((await visitor.call('me')).data.ownerReady,true);
+  assert(!JSON.stringify(r.data.me).includes('hash'));
+  const stored=await db.prepare('SELECT * FROM users WHERE id=?').bind(ownerId).first();
+  assert.notEqual(stored.password_hash,pass);assert.match(stored.password_hash,/^pbkdf2\$/);
+ });
+ await t.test('registration cannot grant itself admin or approved status',async()=>{
+  const r=await member.call('register','POST',registration('member',{role:'admin',status:'approved',applicationNote:'הערה פרטית'}));
+  assert.equal(r.status,200);assert.equal(r.data.me.role,'member');assert.equal(r.data.me.status,'pending');
+  uid=r.data.me.id;recoveryCode=r.data.recoveryCode;
+  assert.equal((await member.call('position','PUT',position())).status,403);
+  assert.equal((await member.call('admin')).status,403);
+  assert.equal((await visitor.call('admin')).status,401);
+  assert.equal((await member.call('admin/user','POST',{id:uid,status:'approved'})).status,403);
+  assert.equal((await visitor.call('register','POST',registration('MEMBER'))).status,409);
+ });
+ await t.test('CSRF, wrong methods, invalid branches, input limits are rejected',async()=>{
+  assert.equal((await owner.call('admin/user','POST',{id:uid,status:'approved'},{headers:{Origin:'https://evil.test'}})).status,403);
+  assert.equal((await owner.call('admin/user','POST',{id:uid,status:'approved'},{headers:{Origin:''}})).status,403);
+  assert.equal((await visitor.call('admin/user')).status,405);
+  assert.equal((await visitor.call('branch?id=__proto__')).status,404);
+  assert.equal((await visitor.call('branch?id=missing')).status,404);
+  assert.equal((await member.call('profile','PUT',{name:'x'.repeat(66000),currentPassword:pass})).status,413);
+ });
+ await t.test('owner approves a member and protects owner account',async()=>{
+  assert.equal((await owner.call('admin/user','POST',{id:ownerId,status:'blocked'})).status,403);
+  assert.equal((await owner.call('admin/user','POST',{id:uid,status:'approved'})).status,200);
+  assert.equal((await member.call('me')).data.me.status,'approved');
+  const r=await owner.call('admin');assert.equal(r.status,200);
+  assert.equal(r.data.audit[0].new_status,'approved');
+  assert.equal(r.data.users.find(x=>x.id===uid).application_note,'הערה פרטית');
+  assert(!JSON.stringify(r.data).includes('password_hash'));
+ });
+ await t.test('positions persist and updates retain previous version atomically',async()=>{
+  assert.equal((await member.call('position','PUT',position())).status,200);
+  let branch=(await visitor.call('branch?id='+bid)).data;
+  assert.equal(branch.positions.length,1);const p=branch.positions[0];pid=p.id;
+  assert.equal(p.name,'member');assert.deepEqual(p.sources,['מקור']);
+  const revisions=await Promise.all([
+   member.call('position','PUT',position({thesis:'נוסח שני',expectedUpdatedAt:p.updatedAt})),
+   member.call('position','PUT',position({thesis:'נוסח מקביל',expectedUpdatedAt:p.updatedAt}))
+  ]);
+  assert.deepEqual(revisions.map(x=>x.status).sort(),[200,409]);
+  assert.equal((await visitor.call('history?id='+pid)).data.history[0].thesis,'עמדה לבדיקה');
+  assert.equal((await member.call('position','PUT',position({userId:ownerId}))).status,409);
+ });
+ await t.test('comments, proposals and editorial updates use the original UI contract',async()=>{
+  assert.equal((await member.call('comment','POST',{branchId:bid,text:'תגובה',targetId:pid})).status,200);
+  assert.equal((await member.call('comment','POST',{branchId:otherBid,text:'תגובה',targetId:pid})).status,404);
+  assert.equal((await member.call('proposal','POST',{topicId:catalog.branches[bid].topicId,branchId:bid,title:'תיקון',text:'פירוט'})).status,200);
+  assert.equal((await member.call('admin/editorial','PUT',{branchId:bid,summary:'סיכום',agreements:[],questions:[],status:'open'})).status,403);
+  assert.equal((await owner.call('admin/editorial','PUT',{branchId:bid,summary:'סיכום',agreements:['הסכמה'],questions:['שאלה'],status:'disputed'})).status,200);
+  const branch=(await visitor.call('branch?id='+bid)).data;
+  assert.equal(branch.comments[0].text,'תגובה');assert.equal(branch.editorial.summary,'סיכום');
+  const proposal=(await owner.call('admin')).data.proposals[0];
+  assert.equal((await owner.call('admin/proposal','POST',{id:proposal.id,status:'reviewed'})).status,200);
+ });
+ await t.test('moderation hides position, its history and attached comments from public access',async()=>{
+  assert.equal((await member.call('admin/moderate','POST',{type:'position',id:pid,hidden:true})).status,403);
+  assert.equal((await owner.call('admin/moderate','POST',{type:'position',id:pid,hidden:true})).status,200);
+  const branch=(await visitor.call('branch?id='+bid)).data;
+  assert.equal(branch.positions.length,0);assert.equal(branch.comments.length,0);
+  assert.equal((await visitor.call('history?id='+pid)).status,404);
+  assert.equal((await owner.call('history?id='+pid)).status,200);
+  assert.equal((await member.call('position','PUT',position())).status,403);
+  assert.equal((await owner.call('branch?id='+bid)).data.positions[0].hidden,true);
+  assert.equal((await owner.call('admin/moderate','POST',{type:'position',id:pid,hidden:false})).status,200);
+  assert.equal((await visitor.call('branch?id='+bid)).data.positions.length,1);
+ });
+ await t.test('profile requires current password and changing password revokes other sessions',async()=>{
+  const second=client(mf,'192.0.2.4');assert.equal((await second.call('login','POST',{handle:'member',password:pass})).status,200);
+  assert.equal((await member.call('profile','PUT',{name:'שם חדש',email:'member@example.test',currentPassword:'incorrect'})).status,403);
+  assert.equal((await member.call('profile','PUT',{name:'שם חדש',email:'member@example.test',currentPassword:pass,password:'changed-password-123'})).status,200);
+  assert.equal((await second.call('me')).data.me,null);
+  assert.equal((await member.call('me')).data.me.name,'שם חדש');
+  assert.equal((await second.call('login','POST',{handle:'member',password:pass})).status,401);
+ });
+ await t.test('email password reset is single-use and revokes every old session',async()=>{
+  const recovery=client(mf,'192.0.2.5');
+  assert.equal((await recovery.call('recover','POST',{email:'member@example.test'})).status,200);
+  const mail=mailboxes.get(mf).findLast(m=>m.to[0].email==='member@example.test'&&m.textContent.includes('#reset-password/'));
+  const token=mail.textContent.match(/#reset-password\/([a-f0-9]{64})/)[1];
+  const r=await recovery.call('password/reset','POST',{token,password:pass});assert.equal(r.status,200);
+  assert.equal((await member.call('me')).data.me,null);
+  assert.equal((await recovery.call('password/reset','POST',{token,password:pass})).status,400);
+  assert.equal((await recovery.call('login','POST',{handle:'member',password:pass})).status,200);
+  assert.equal((await owner.call('admin/user','POST',{id:uid,status:'blocked'})).status,200);
+  assert.equal((await recovery.call('me')).data.me,null);
+  assert.equal((await recovery.call('position','PUT',position())).status,401);
+  assert.equal((await recovery.call('login','POST',{handle:'member',password:pass})).status,401);
+  const count=mailboxes.get(mf).length;
+  assert.equal((await recovery.call('recover','POST',{email:'member@example.test'})).status,200);
+  assert.equal(mailboxes.get(mf).length,count,'Blocked accounts cannot receive password reset links');
+ });
+ await t.test('logout clears server session; wrong password attempts are limited',async()=>{
+  assert.equal((await owner.call('logout','POST',{})).status,200);
+  assert.equal((await owner.call('me')).data.me,null);
+  const abuse=client(mf,'192.0.2.100');
+  for(let i=0;i<10;i++) assert.equal((await abuse.call('login','POST',{handle:'unknown',password:pass})).status,401);
+  assert.equal((await abuse.call('login','POST',{handle:'unknown',password:pass})).status,429);
+ });
+});
+
+test('Concurrent owner registrations cannot create two owners',async t=>{
+ const {mf,db}=await instance();t.after(()=>mf.dispose());
+ const a=client(mf,'192.0.2.10'),b=client(mf,'192.0.2.11');
+ const result=await Promise.all([a.call('register','POST',registration('owner-a',{adminCode:setupCode})),b.call('register','POST',registration('owner-b',{adminCode:setupCode}))]);
+ assert(result.every(x=>[200,409].includes(x.status)));
+ assert.equal(result.filter(x=>x.data.me?.role==='admin').length,1);
+ // A request that observes the new owner may register normally as a pending member.
+ for(const r of result) if(r.data.me?.role==='member') assert.equal(r.data.me.status,'pending');
+ assert.equal((await db.prepare("SELECT COUNT(*) n FROM users WHERE role='admin'").first()).n,1);
+});
+
+test('Owner can appoint additional admins and revoke access; other users cannot manage roles',async t=>{
+ const {mf,db}=await instance();t.after(()=>mf.dispose());
+ const owner=client(mf,'192.0.2.40'),member=client(mf,'192.0.2.41'),second=client(mf,'192.0.2.42');
+ const o=await owner.call('register','POST',registration('founder',{adminCode:setupCode}));
+ assert.equal(o.data.me.isOwner,true);
+ const m=await member.call('register','POST',registration('editor',{isOwner:true,is_owner:1,role:'admin'}));
+ const uid=m.data.me.id;assert.equal(m.data.me.isOwner,false);
+ assert.equal((await member.call('admin/role','POST',{id:uid,role:'admin',currentPassword:pass})).status,403);
+ assert.equal((await owner.call('admin/role','POST',{id:uid,role:'admin',currentPassword:pass})).status,403,'Pending accounts must be approved first');
+ assert.equal((await owner.call('admin/user','POST',{id:uid,status:'approved'})).status,200);
+ assert.equal((await owner.call('admin/role','POST',{id:uid,role:'admin',currentPassword:'wrong'})).status,403);
+ assert.equal((await owner.call('admin/role','POST',{id:o.data.me.id,role:'member',currentPassword:pass})).status,403);
+ assert.equal((await owner.call('admin/role','POST',{id:uid,role:'admin',currentPassword:pass})).status,200);
+ assert.equal((await db.prepare("SELECT COUNT(*) n FROM users WHERE role='admin'").first()).n,2);
+ assert.equal((await member.call('me')).data.me,null,'Role changes revoke old sessions');
+ const login=await member.call('login','POST',{handle:'editor',password:pass});
+ assert.equal(login.data.me.role,'admin');assert.equal(login.data.me.isOwner,false);
+ assert.equal((await member.call('admin')).status,200);
+ assert.equal((await member.call('admin/editorial','PUT',{branchId:bid,summary:'סיכום מנהל נוסף',agreements:[],questions:[],status:'open'})).status,200);
+ const r=await second.call('register','POST',registration('another-user'));
+ assert.equal((await member.call('admin/user','POST',{id:r.data.me.id,status:'approved'})).status,200);
+ assert.equal((await member.call('admin/role','POST',{id:r.data.me.id,role:'admin',currentPassword:pass})).status,403);
+ assert.equal((await member.call('admin/user','POST',{id:o.data.me.id,status:'blocked'})).status,403);
+ assert.equal((await owner.call('admin/role','POST',{id:uid,role:'member',currentPassword:pass})).status,200);
+ assert.equal((await member.call('admin')).status,401);
+ assert.equal((await member.call('login','POST',{handle:'editor',password:pass})).data.me.role,'member');
+ assert.equal((await member.call('admin')).status,403);
+ const audit=(await owner.call('admin')).data.audit.filter(x=>x.action==='user_role');
+ assert.equal(audit.length,2);assert.equal(audit[0].new_status,'member');
+ assert.equal((await db.prepare('SELECT COUNT(*) n FROM users WHERE is_owner=1').first()).n,1);
+ await assert.rejects(()=>db.prepare("UPDATE users SET role='member' WHERE is_owner=1").run(),/founder account is protected/);
+});
+
+test('Registration and approval emails reach the applicant, and registration notifies every verified admin separately',async t=>{
+ const {mf,mails}=await instance();t.after(()=>mf.dispose());
+ const owner=client(mf,'192.0.2.50'),editor=client(mf,'192.0.2.51'),applicant=client(mf,'192.0.2.52',false);
+ await owner.call('register','POST',registration('mail-owner',{adminCode:setupCode}));
+ const e=await editor.call('register','POST',registration('mail-editor'));
+ await owner.call('admin/user','POST',{id:e.data.me.id,status:'approved'});
+ assert(mails.some(m=>m.to[0].email==='mail-editor@example.test'&&m.subject==='החשבון אושר — בית המדרש'));
+ await owner.call('admin/role','POST',{id:e.data.me.id,role:'admin',currentPassword:pass});
+ const start=mails.length;
+ const r=await applicant.call('register','POST',registration('applicant'));
+ assert.equal(r.status,200);assert.equal(r.data.me.emailVerified,false);assert.equal(r.data.recoveryCode,undefined);
+ const sent=mails.slice(start);
+ assert(sent.some(m=>m.to[0].email==='applicant@example.test'&&m.subject.includes('ההרשמה התקבלה')));
+ const notifications=sent.filter(m=>m.subject==='בקשת הרשמה חדשה — בית המדרש');
+ assert.deepEqual(notifications.map(m=>m.to[0].email).sort(),['mail-editor@example.test','mail-owner@example.test']);
+ assert(notifications.every(m=>m.to.length===1),'Do not reveal admin email addresses to each other');
+ assert.equal((await owner.call('admin/user','POST',{id:r.data.me.id,status:'approved'})).status,403);
+ const token=emailToken(mails,'applicant@example.test');
+ assert.equal((await applicant.call('email/verify','POST',{token})).status,200);
+ assert.equal((await applicant.call('email/verify','POST',{token})).status,400,'Verification links are single use');
+ assert.equal((await owner.call('admin/user','POST',{id:r.data.me.id,status:'approved'})).status,200);
+ assert(mails.some(m=>m.to[0].email==='applicant@example.test'&&m.subject==='החשבון אושר — בית המדרש'));
+ assert.equal((await applicant.call('me')).data.me.emailVerified,true);
+});
+
+test('Password reset hides account existence and enforces token expiry and purpose',async t=>{
+ const {mf,db,mails}=await instance();t.after(()=>mf.dispose());
+ const owner=client(mf,'192.0.2.60');await owner.call('register','POST',registration('reset-owner',{adminCode:setupCode}));
+ const visitor=client(mf,'192.0.2.61');
+ const a=await visitor.call('recover','POST',{email:'reset-owner@example.test'}),b=await visitor.call('recover','POST',{email:'unknown@example.test'});
+ assert.equal(a.status,200);assert.deepEqual(a.data,b.data);
+ const token=emailToken(mails,'reset-owner@example.test','reset-password');
+ assert.equal((await visitor.call('email/verify','POST',{token})).status,400);
+ const stored=await db.prepare("SELECT token_hash FROM account_tokens WHERE purpose='reset_password'").first();assert.notEqual(stored.token_hash,token);
+ await db.prepare("UPDATE account_tokens SET expires_at=0 WHERE purpose='reset_password'").run();
+ assert.equal((await visitor.call('password/reset','POST',{token,password:pass})).status,400);
+ assert.equal((await visitor.call('recover','POST',{handle:'reset-owner',code:'old-code',password:pass})).status,400);
+});
+
+test('Failed approval emails are retained for retry instead of losing the notification',async t=>{
+ let fail=true;
+ const {mf,db}=await instance({failMail:m=>fail&&m.subject==='החשבון אושר — בית המדרש'});t.after(()=>mf.dispose());
+ const owner=client(mf,'192.0.2.70'),member=client(mf,'192.0.2.71');
+ await owner.call('register','POST',registration('queue-owner',{adminCode:setupCode}));
+ const r=await member.call('register','POST',registration('queue-member'));
+ assert.equal((await owner.call('admin/user','POST',{id:r.data.me.id,status:'approved'})).status,200);
+ const queued=await db.prepare('SELECT * FROM mail_outbox').all();
+ assert.equal(queued.results.length,1);assert.equal(queued.results[0].recipient,'queue-member@example.test');assert.equal(queued.results[0].attempts,1);
+ assert.equal((await owner.call('admin')).data.pendingMail,1);
+ fail=false;await db.prepare('UPDATE mail_outbox SET next_attempt_at=0').run();
+ // A later notification flush also retries the queued message, as does the scheduled handler.
+ await client(mf,'192.0.2.72').call('register','POST',registration('retry-trigger'));
+ assert.equal((await db.prepare('SELECT COUNT(*) count FROM mail_outbox').first()).count,0);
+});
+
+test('Upgrading a version-one database preserves the founder, members and existing discussions',async t=>{
+ const {mf,db}=await instance({beforeUpgrade:async db=>{
+  await db.prepare("INSERT INTO users(id,handle,display_name,password_hash,recovery_hash,role,status,created_at) VALUES('old-owner','old-owner','מנהל קיים','old-hash','old-code-hash','admin','approved','2026-01-01')").run();
+  await db.prepare("INSERT INTO users(id,handle,display_name,password_hash,recovery_hash,role,status,created_at) VALUES('old-user','old-user','משתמש קיים','old-hash','old-code-hash','member','approved','2026-01-01')").run();
+  await db.prepare("INSERT INTO positions(id,branch_id,user_id,side,thesis,status,created_at,updated_at) VALUES('old-post',?,'old-user',?,'דיון קיים','open','2026-01-01','2026-01-01')").bind(bid,side).run();
+ }});t.after(()=>mf.dispose());
+ const founder=await db.prepare("SELECT * FROM users WHERE id='old-owner'").first();
+ assert.equal(founder.is_owner,1);assert.equal(founder.role,'admin');assert.equal(founder.email,null);assert.equal(founder.recovery_hash,'');
+ assert.equal((await db.prepare("SELECT thesis FROM positions WHERE id='old-post'").first()).thesis,'דיון קיים');
+ assert.equal((await db.prepare('SELECT COUNT(*) count FROM users').first()).count,2);
+});

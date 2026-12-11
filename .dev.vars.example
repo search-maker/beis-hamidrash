@@ -1,0 +1,8 @@
+# Local development only. Copy to .dev.vars and choose a private random value.
+ADMIN_SETUP_CODE=replace-with-at-least-32-random-characters
+MAIL_PROVIDER=brevo
+MAIL_FROM=sender@example.com
+MAIL_FROM_NAME=בית המדרש הערוך
+APP_ORIGIN=http://localhost:3000
+# Set a real verified sender and API key for live email. Never commit them.
+BREVO_API_KEY=

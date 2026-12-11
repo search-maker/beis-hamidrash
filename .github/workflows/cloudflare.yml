@@ -1,0 +1,55 @@
+name: Deploy forum to Cloudflare
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: forum-production
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: npm test
+  deploy:
+    needs: verify
+    if: github.event_name != 'pull_request' && vars.DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    environment: production
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+      BREVO_API_KEY: ${{ secrets.BREVO_API_KEY }}
+      RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+      MAIL_PROVIDER: ${{ vars.MAIL_PROVIDER }}
+      MAIL_FROM: ${{ vars.MAIL_FROM }}
+      APP_ORIGIN: ${{ vars.APP_ORIGIN }}
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - name: Verify deployment access
+        run: node -e "if (!process.env.CLOUDFLARE_API_TOKEN) { console.error('Cloudflare deployment access is not configured'); process.exit(1); }"
+      - run: npm run deploy -- --yes
+      - name: Upload database backup privately
+        if: ${{ always() && github.event.repository.private == true }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: database-before-update
+          path: backups/*.sql
+          retention-days: 3
+          if-no-files-found: ignore

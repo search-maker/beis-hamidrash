@@ -1,0 +1,24 @@
+import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import assert from 'node:assert/strict';
+const html=readFileSync('public/index.html','utf8');
+assert(!html.includes('previewNotice'));
+assert(!html.includes('data-preview="true"'));
+assert(!/tora-forum|forumSources|forumSuggest|אשכול|פורום לתורה/.test(html),'External forum references must be removed from shipped content');
+assert(!/forumSources|forumSuggest|evidenceLocation|אשכול|פורום לתורה/.test(readFileSync('public/app.js','utf8')),'External discussion components must be removed');
+assert(!/recoveryCode|קוד שחזור/.test(readFileSync('public/app.js','utf8')),'Users must recover accounts by email');
+const data=JSON.parse(html.match(/<script id="catalog" type="application\/json">([\s\S]*?)<\/script>/)[1]);
+const branches=Object.fromEntries(data.topics.flatMap(t=>t.chapters.flatMap(c=>c.branches.map(b=>[b.id,{topicId:t.id,sides:Object.keys(b.sides||{pro:1,con:1,other:1})}]))));
+assert.deepEqual(JSON.parse(readFileSync('src/catalog.json','utf8')),{branches,topics:data.topics.map(t=>t.id)});
+const dir=mkdtempSync(join(tmpdir(),'beit-check-'));
+try {
+ for(const [i,match] of [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].entries()) {
+   const path=join(dir,`script-${i}.js`); writeFileSync(path,match[1]); execFileSync(process.execPath,['--check',path]);
+ }
+ execFileSync(process.execPath,['--check','src/worker.js']);
+ execFileSync(process.execPath,['--check','public/app.js']);
+ execFileSync(process.execPath,['--check','src/mail.js']);
+ console.log(`HTML and server syntax valid; ${Object.keys(branches).length} branches preserved.`);
+} finally { rmSync(dir,{recursive:true,force:true}); }

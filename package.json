@@ -1,0 +1,20 @@
+{
+  "name": "beit-hamidrash",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --ip 0.0.0.0 --port 3000",
+    "test": "npm run check && node --test tests/*.test.mjs",
+    "test:ui": "npm run check && node tests/ui.mjs",
+    "check": "node scripts/check.mjs && wrangler deploy --dry-run --outdir dist",
+    "deploy": "node scripts/deploy.mjs",
+    "db:local": "wrangler d1 migrations apply DB --local",
+    "backup": "wrangler d1 export DB --remote --output backup.sql"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.57.0",
+    "miniflare": "^5.20261208.1",
+    "wrangler": "^4.0.0"
+  }
+}

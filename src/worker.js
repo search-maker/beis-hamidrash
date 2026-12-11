@@ -1,0 +1,394 @@
+import catalog from './catalog.json' with { type: 'json' };
+import { checkMail, sendAccountLink, queuedMail, flushMail } from './mail.js';
+
+const SESSION_SECONDS = 7 * 86400;
+const ITERATIONS = 100000; // Workers Web Crypto supports up to 100,000 PBKDF2 iterations.
+const encoder = new TextEncoder();
+const now = () => new Date().toISOString();
+const id = () => crypto.randomUUID();
+class ApiError extends Error {
+  constructor(status, message) { super(message); this.status = status; }
+}
+function fail(status, message) { throw new ApiError(status, message); }
+const json = (data, status = 200, headers = {}) => Response.json(data, { status, headers: { 'Cache-Control': 'no-store', ...headers } });
+const hex = bytes => [...new Uint8Array(bytes)].map(x => x.toString(16).padStart(2, '0')).join('');
+const unhex = s => Uint8Array.from(s.match(/../g) || [], x => parseInt(x, 16));
+const random = () => hex(crypto.getRandomValues(new Uint8Array(32)));
+const sha = async s => hex(await crypto.subtle.digest('SHA-256', encoder.encode(s)));
+function equal(a, b) {
+  if (a.length !== b.length) return false;
+  let difference = 0;
+  for (let i = 0; i < a.length; i++) difference |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return difference === 0;
+}
+async function derive(password, salt) {
+  const key = await crypto.subtle.importKey('raw', encoder.encode(password), 'PBKDF2', false, ['deriveBits']);
+  return hex(await crypto.subtle.deriveBits({ name: 'PBKDF2', salt: unhex(salt), iterations: ITERATIONS, hash: 'SHA-256' }, key, 256));
+}
+async function hashPassword(password) {
+  const salt = random();
+  return `pbkdf2$${salt}$${await derive(password, salt)}`;
+}
+async function verifyPassword(password, stored) {
+  const [, salt, hash] = (stored || `pbkdf2$${'00'.repeat(32)}$${'00'.repeat(32)}`).split('$');
+  return equal(await derive(password, salt), hash);
+}
+function text(data, key, max, required = false, trim = true) {
+  const v = data[key] === undefined ? '' : data[key];
+  if (typeof v !== 'string' || v.length > max || (required && !v.trim())) fail(400, 'שדה לא תקין: ' + key);
+  return trim ? v.trim() : v;
+}
+function password(data, key = 'password') {
+  const p = text(data, key, 128, true, false);
+  if (p.length < 12) fail(400, 'הסיסמה צריכה להכיל לפחות 12 תווים.');
+  return p;
+}
+function handle(data) {
+  const value = text(data, 'handle', 40, true).normalize('NFKC').toLowerCase();
+  if (!/^[\p{L}\p{N}_-]{3,40}$/u.test(value)) fail(400, 'שם כניסה: 3–40 אותיות, ספרות, מקף או קו תחתון.');
+  return value;
+}
+function emailAddress(data) {
+  const value=text(data,'email',254,true).normalize('NFC').toLowerCase();
+  if(!/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/u.test(value)) fail(400,'כתובת המייל אינה תקינה.');
+  return value;
+}
+function choice(value, values) {
+  if (!values.includes(value)) fail(400, 'ערך לא תקין.');
+  return value;
+}
+function list(data, key, max = 12500) {
+  const value = data[key] ?? [];
+  if (!Array.isArray(value) || value.length > 100 || value.some(x => typeof x !== 'string') || value.join('\n').length > max) fail(400, 'רשימה לא תקינה: ' + key);
+  return value.map(x => x.trim()).filter(Boolean);
+}
+function branchId(value) {
+  if (typeof value !== 'string' || !Object.hasOwn(catalog.branches, value)) fail(404, 'הענף לא נמצא.');
+  return value;
+}
+function publicUser(u) {
+  return u ? { id: u.id, handle: u.handle, name: u.display_name, email:u.email, emailVerified:!!u.email_verified_at, role: u.role, status: u.status, isOwner:!!u.is_owner, reviewedAt: u.reviewed_at } : null;
+}
+function cookie(req, token = '', age = SESSION_SECONDS) {
+  return `bm_session=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${age}${new URL(req.url).protocol === 'https:' ? '; Secure' : ''}`;
+}
+async function session(req, db) {
+  const token = req.headers.get('Cookie')?.match(/(?:^|;\s*)bm_session=([a-f0-9]{64})(?:;|$)/)?.[1];
+  if (!token) return null;
+  return db.prepare('SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>? AND u.status<>\'blocked\'').bind(await sha(token), Math.floor(Date.now()/1000)).first();
+}
+function requireUser(user, admin = false, approved = false) {
+  if (!user) fail(401, 'יש להתחבר לחשבון.');
+  if (admin && user.role !== 'admin') fail(403, 'פעולה זו מותרת למנהל בלבד.');
+  if (approved && user.status !== 'approved') fail(403, 'החשבון ממתין לאישור המנהל.');
+  if (approved && !user.email_verified_at && !(user.is_owner && !user.email)) fail(403,'יש לאמת את כתובת המייל לפני ביצוע הפעולה.');
+  return user;
+}
+async function newSession(db, userId, req, extra = {}) {
+  const token = random();
+  await db.prepare('INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)').bind(await sha(token), userId, Math.floor(Date.now()/1000)+SESSION_SECONDS).run();
+  const user = await db.prepare('SELECT * FROM users WHERE id=?').bind(userId).first();
+  return json({ me: publicUser(user), ...extra }, 200, { 'Set-Cookie': cookie(req, token) });
+}
+async function rate(db, key, limit, windowSeconds) {
+  const time = Math.floor(Date.now()/1000), bucket = Math.floor(time/windowSeconds);
+  const r = await db.prepare('INSERT INTO rate_limits(key,count,expires_at) VALUES(?,1,?) ON CONFLICT(key) DO UPDATE SET count=count+1 RETURNING count').bind(key+':'+bucket, (bucket+1)*windowSeconds).first();
+  if (r.count > limit) fail(429, 'יותר מדי ניסיונות. נסו שוב מאוחר יותר.');
+}
+async function accountLink(db,env,user,purpose) {
+  checkMail(env);
+  const token=random(),expiry=Math.floor(Date.now()/1000)+(purpose==='verify_email'?86400:1800);
+  await db.batch([
+    db.prepare('DELETE FROM account_tokens WHERE user_id=? AND purpose=?').bind(user.id,purpose),
+    db.prepare('INSERT INTO account_tokens(token_hash,user_id,purpose,email,expires_at) VALUES(?,?,?,?,?)').bind(await sha(token),user.id,purpose,user.email,expiry)
+  ]);
+  try{await sendAccountLink(env,user.email,purpose,token);return true;}
+  catch{console.error('Account email could not be delivered.');return false;}
+}
+async function notifyAdmins(db,env,user) {
+  const admins=await db.prepare("SELECT id,email FROM users WHERE role='admin' AND status='approved' AND email_verified_at IS NOT NULL AND email IS NOT NULL").all();
+  const origin=checkMail(env).origin;
+  const message=`בקשת הרשמה חדשה לבית המדרש\n\nכינוי: ${user.display_name}\nשם כניסה: ${user.handle}\n\n${user.application_note?'הערה למנהלים: '+user.application_note+'\n\n':''}לאישור הבקשה, היכנסו לניהול המשתמשים באתר:\n${origin}/\n\nיש להמתין לאימות כתובת המייל של המשתמש לפני אישורו לכתיבה.`;
+  if(admins.results.length) await db.batch(admins.results.map(a=>queuedMail(db,{id:'registration:'+user.id+':'+a.id,email:a.email,subject:'בקשת הרשמה חדשה — בית המדרש',text:message})));
+  await flushMail(db,env);
+}
+async function readBody(req) {
+  if (!req.headers.get('Content-Type')?.toLowerCase().startsWith('application/json')) fail(415, 'נדרש תוכן JSON.');
+  const reader = req.body?.getReader();
+  if (!reader) fail(400, 'חסר תוכן.');
+  const chunks = []; let size = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > 65536) { await reader.cancel(); fail(413, 'הבקשה גדולה מדי.'); }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(size); let offset=0;
+  for (const part of chunks) { bytes.set(part, offset); offset += part.length; }
+  try {
+    const d = JSON.parse(new TextDecoder().decode(bytes));
+    if (!d || typeof d !== 'object' || Array.isArray(d)) throw Error();
+    return d;
+  } catch { fail(400, 'תוכן JSON אינו תקין.'); }
+}
+function positionView(p) {
+  return { id:p.id, branchId:p.branch_id, userId:p.user_id, name:p.display_name, side:p.side, thesis:p.thesis, evidence:p.evidence, rebuttal:p.rebuttal, sources:JSON.parse(p.sources), status:p.status, hidden:!!p.hidden, updatedAt:p.updated_at };
+}
+
+async function api(req, env) {
+  const url = new URL(req.url), path = url.pathname.slice(5), method = req.method, db = env.DB;
+  if (!db) fail(503, 'מסד הנתונים אינו מוגדר.');
+  const writes = !['GET','HEAD'].includes(method);
+  if (writes && (req.headers.get('Origin') !== url.origin || req.headers.get('Sec-Fetch-Site') === 'cross-site')) fail(403, 'מקור הבקשה אינו מורשה.');
+  const routes = {
+    me:'GET', register:'POST', login:'POST', recover:'POST', 'password/reset':'POST', 'email/verify':'POST', 'email/resend':'POST', logout:'POST', profile:'PUT', branch:'GET', position:'PUT', comment:'POST', history:'GET', proposal:'POST',
+    admin:'GET', 'admin/user':'POST', 'admin/role':'POST', 'admin/editorial':'PUT', 'admin/moderate':'POST', 'admin/proposal':'POST'
+  };
+  if (!Object.hasOwn(routes, path)) fail(404, 'הפעולה לא נמצאה.');
+  if (routes[path] !== method) fail(405, 'שיטת בקשה אינה נתמכת.');
+  const user = await session(req, db);
+  const d = writes ? await readBody(req) : {};
+  if (['register','login','recover','password/reset','email/verify'].includes(path)) {
+    const ip = req.headers.get('CF-Connecting-IP') || 'local';
+    await rate(db, 'auth:'+await sha(ip), 30, 900);
+    if (path === 'register') await rate(db, 'register:'+await sha(ip), 10, 3600);
+    else if(path==='login') await rate(db, 'credential:'+await sha(ip+':'+handle(d)), 10, 900);
+    else if(path==='recover') await rate(db,'reset-email:'+await sha(emailAddress(d)),5,3600);
+  } else if (writes) {
+    requireUser(user);
+    await rate(db, 'write:'+user.id, 120, 60);
+  }
+  if (path === 'me') return json({ me:publicUser(user), ownerReady:!!await db.prepare('SELECT id FROM users WHERE is_owner=1').first() });
+  if (path === 'register') {
+    const h = handle(d), p = password(d), name = text(d,'name',60,true), note = text(d,'applicationNote',600), email=emailAddress(d);
+    checkMail(env);
+    if (d.accept !== true) fail(400, 'יש להסכים לכללי ההשתתפות.');
+    const owner = await db.prepare('SELECT id FROM users WHERE is_owner=1').first();
+    if (!owner) {
+      if (!env.ADMIN_SETUP_CODE || env.ADMIN_SETUP_CODE.length < 32) fail(503, 'קוד הקמת המנהל טרם הוגדר.');
+      if (!equal(await sha(text(d,'adminCode',200,true,false)),await sha(env.ADMIN_SETUP_CODE))) fail(403, 'קוד הקמה שגוי.');
+    }
+    const uid=id();
+    try {
+      await db.prepare('INSERT INTO users(id,handle,display_name,password_hash,recovery_hash,role,status,application_note,created_at,is_owner,email) VALUES(?,?,?,?,?,?,?,?,?,?,?)')
+        .bind(uid,h,name,await hashPassword(p),'',owner?'member':'admin',owner?'pending':'approved',note,now(),owner?0:1,email).run();
+    } catch (e) {
+      if (/UNIQUE constraint/i.test(e.message)) fail(409, 'שם הכניסה או כתובת המייל תפוסים, או שחשבון בעל האתר כבר הוקם.');
+      throw e;
+    }
+    const created=await db.prepare('SELECT * FROM users WHERE id=?').bind(uid).first();
+    const emailSent=await accountLink(db,env,created,'verify_email');
+    if(owner) await notifyAdmins(db,env,created);
+    return newSession(db,uid,req,{emailSent});
+  }
+  if (path === 'login') {
+    const u=await db.prepare('SELECT * FROM users WHERE handle=?').bind(handle(d)).first();
+    const valid = await verifyPassword(password(d),u?.password_hash);
+    if (!u || !valid || u.status==='blocked') fail(401,'שם הכניסה או הסיסמה שגויים, או שהחשבון חסום.');
+    return newSession(db,u.id,req);
+  }
+  if (path === 'recover') {
+    checkMail(env);
+    const u=await db.prepare("SELECT * FROM users WHERE email=? AND status<>'blocked'").bind(emailAddress(d)).first();
+    if(u) await accountLink(db,env,u,'reset_password');
+    return json({ok:true,message:'אם הכתובת משויכת לחשבון פעיל, יישלח אליה קישור לאיפוס הסיסמה.'});
+  }
+  if(path==='email/verify' || path==='password/reset') {
+    const token=text(d,'token',64,true),purpose=path==='email/verify'?'verify_email':'reset_password';
+    if(!/^[a-f0-9]{64}$/.test(token)) fail(400,'הקישור אינו תקין או שפג תוקפו.');
+    const digest=await sha(token),time=Math.floor(Date.now()/1000);
+    const target=await db.prepare("SELECT u.* FROM account_tokens t JOIN users u ON u.id=t.user_id WHERE t.token_hash=? AND t.purpose=? AND t.expires_at>? AND t.email=u.email AND u.status<>'blocked'").bind(digest,purpose,time).first();
+    if(!target) fail(400,'הקישור אינו תקין, כבר נוצל או שפג תוקפו.');
+    const tokenGuard="EXISTS(SELECT 1 FROM account_tokens WHERE token_hash=? AND purpose=? AND expires_at>? AND email=users.email)";
+    let operations;
+    if(purpose==='verify_email') {
+      operations=[db.prepare(`UPDATE users SET email_verified_at=? WHERE id=? AND status<>'blocked' AND ${tokenGuard}`).bind(now(),target.id,digest,purpose,time)];
+    } else {
+      operations=[
+        db.prepare(`UPDATE users SET password_hash=?,email_verified_at=COALESCE(email_verified_at,?) WHERE id=? AND status<>'blocked' AND ${tokenGuard}`).bind(await hashPassword(password(d)),now(),target.id,digest,purpose,time),
+        db.prepare("DELETE FROM sessions WHERE user_id=? AND EXISTS(SELECT 1 FROM account_tokens t JOIN users u ON u.id=t.user_id WHERE t.token_hash=? AND t.purpose=? AND t.expires_at>? AND t.email=u.email AND u.status<>'blocked')").bind(target.id,digest,purpose,time)
+      ];
+    }
+    operations.push(db.prepare('DELETE FROM account_tokens WHERE token_hash=?').bind(digest));
+    const results=await db.batch(operations);
+    if(!results[0].meta.changes) fail(400,'הקישור כבר נוצל או שפג תוקפו.');
+    return json({ok:true});
+  }
+  if(path==='email/resend') {
+    requireUser(user);
+    if(!user.email) fail(400,'יש לעדכן כתובת מייל בחשבון.');
+    if(user.email_verified_at) return json({ok:true,emailSent:true});
+    await rate(db,'verify-email:'+user.id,3,3600);
+    const emailSent=await accountLink(db,env,user,'verify_email');
+    if(!emailSent) fail(503,'שליחת המייל נכשלה. נסו שוב מאוחר יותר.');
+    return json({ok:true,emailSent:true});
+  }
+  if (path === 'logout') {
+    const token=req.headers.get('Cookie')?.match(/(?:^|;\s*)bm_session=([a-f0-9]{64})(?:;|$)/)?.[1];
+    if (token) await db.prepare('DELETE FROM sessions WHERE token_hash=?').bind(await sha(token)).run();
+    return json({ok:true},200,{'Set-Cookie':cookie(req,'',0)});
+  }
+  if (path === 'profile') {
+    requireUser(user);
+    const name=text(d,'name',60,true),email=emailAddress(d),changed=email!==user.email;
+    if (!await verifyPassword(text(d,'currentPassword',128,true,false),user.password_hash)) fail(403,'הסיסמה הנוכחית שגויה.');
+    if(changed) {
+      checkMail(env);
+      const existing=await db.prepare('SELECT id FROM users WHERE email=? AND id<>?').bind(email,user.id).first();
+      if(existing) fail(409,'כתובת המייל כבר משויכת לחשבון.');
+    }
+    const updates=[db.prepare('UPDATE users SET display_name=?,email=?,email_verified_at=CASE WHEN email=? THEN email_verified_at ELSE NULL END WHERE id=?').bind(name,email,email,user.id)];
+    if (d.password) {
+      const hash=await hashPassword(password(d));
+      updates.push(db.prepare('UPDATE users SET password_hash=? WHERE id=?').bind(hash,user.id),db.prepare('DELETE FROM sessions WHERE user_id=?').bind(user.id));
+    }
+    if(changed) updates.push(db.prepare('DELETE FROM account_tokens WHERE user_id=?').bind(user.id));
+    try{await db.batch(updates);}catch(e){if(/UNIQUE constraint/i.test(e.message)) fail(409,'כתובת המייל כבר משויכת לחשבון.');throw e;}
+    const updated=await db.prepare('SELECT * FROM users WHERE id=?').bind(user.id).first();
+    const emailSent=changed?await accountLink(db,env,updated,'verify_email'):undefined;
+    if(d.password) return newSession(db,user.id,req,{emailSent});
+    return json({me:publicUser(updated),emailSent});
+  }
+  if (path === 'branch') {
+    const bid=branchId(url.searchParams.get('id')), admin=user?.role==='admin';
+    const positions=await db.prepare('SELECT p.*,u.display_name FROM positions p JOIN users u ON u.id=p.user_id WHERE p.branch_id=? AND (?=1 OR p.hidden=0) ORDER BY p.created_at LIMIT 500').bind(bid,admin?1:0).all();
+    const comments=await db.prepare('SELECT c.*,u.display_name FROM comments c JOIN users u ON u.id=c.user_id LEFT JOIN positions p ON p.id=c.target_id WHERE c.branch_id=? AND (?=1 OR (c.hidden=0 AND (c.target_id IS NULL OR p.hidden=0))) ORDER BY c.created_at DESC LIMIT 500').bind(bid,admin?1:0).all();
+    const e=await db.prepare('SELECT * FROM editorials WHERE branch_id=?').bind(bid).first();
+    return json({positions:positions.results.map(positionView),comments:comments.results.reverse().map(c=>({id:c.id,userId:c.user_id,name:c.display_name,targetId:c.target_id,text:c.text,hidden:!!c.hidden,createdAt:c.created_at})),editorial:e?{summary:e.summary,agreements:JSON.parse(e.agreements),questions:JSON.parse(e.questions),status:e.status}:null});
+  }
+  if (path === 'position') {
+    requireUser(user,false,true);
+    const bid=branchId(d.branchId), side=choice(d.side,catalog.branches[bid].sides), thesis=text(d,'thesis',5000,true), evidence=text(d,'evidence',12000), rebuttal=text(d,'rebuttal',12000), sources=JSON.stringify(list(d,'sources')), status=choice(d.status,['open','partial','agreed','withdrawn']);
+    const existing=await db.prepare('SELECT * FROM positions WHERE branch_id=? AND user_id=?').bind(bid,user.id).first();
+    if (existing?.hidden) fail(403,'העמדה הוסתרה על ידי העורך.');
+    if (existing) {
+      if (typeof d.expectedUpdatedAt!=='string') fail(409,'יש לרענן את העמדה לפני עריכה.');
+      const updated=new Date(Math.max(Date.now(),Date.parse(existing.updated_at)+1)).toISOString();
+      const r=await db.prepare('UPDATE positions SET side=?,thesis=?,evidence=?,rebuttal=?,sources=?,status=?,updated_at=? WHERE id=? AND user_id=? AND updated_at=? AND hidden=0').bind(side,thesis,evidence,rebuttal,sources,status,updated,existing.id,user.id,d.expectedUpdatedAt).run();
+      if (!r.meta.changes) fail(409,'העמדה השתנתה בינתיים. רעננו לפני שמירה.');
+    } else {
+      if (d.expectedUpdatedAt != null) fail(409,'העמדה השתנתה. רעננו לפני שמירה.');
+      try { const t=now();await db.prepare('INSERT INTO positions(id,branch_id,user_id,side,thesis,evidence,rebuttal,sources,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)').bind(id(),bid,user.id,side,thesis,evidence,rebuttal,sources,status,t,t).run(); }
+      catch(e) { if (/UNIQUE constraint/i.test(e.message)) fail(409,'כבר קיימת עמדה. רעננו לפני עריכה.'); throw e; }
+    }
+    return json({ok:true});
+  }
+  if (path === 'history') {
+    const pid=url.searchParams.get('id'), p=await db.prepare('SELECT * FROM positions WHERE id=?').bind(pid).first();
+    if (!p || (p.hidden && user?.role!=='admin')) fail(404,'העמדה לא נמצאה.');
+    const r=await db.prepare('SELECT snapshot FROM position_history WHERE position_id=? ORDER BY id DESC LIMIT 100').bind(pid).all();
+    return json({history:r.results.map(x=>JSON.parse(x.snapshot))});
+  }
+  if (path === 'comment') {
+    requireUser(user,false,true);
+    const bid=branchId(d.branchId), value=text(d,'text',6000,true), target=d.targetId??null;
+    if (target !== null) {
+      if (typeof target!=='string') fail(400,'מזהה עמדה אינו תקין.');
+      if (!await db.prepare('SELECT id FROM positions WHERE id=? AND branch_id=? AND hidden=0').bind(target,bid).first()) fail(404,'העמדה לתגובה לא נמצאה.');
+    }
+    await db.prepare('INSERT INTO comments(id,branch_id,user_id,target_id,text,created_at) VALUES(?,?,?,?,?,?)').bind(id(),bid,user.id,target,value,now()).run();
+    return json({ok:true});
+  }
+  if (path === 'proposal') {
+    requireUser(user,false,true);
+    const tid=choice(d.topicId,catalog.topics), bid=d.branchId==null?null:branchId(d.branchId);
+    if (bid && catalog.branches[bid].topicId!==tid) fail(400,'הענף אינו שייך לסוגיה.');
+    await db.prepare('INSERT INTO proposals(id,user_id,topic_id,branch_id,title,text,created_at) VALUES(?,?,?,?,?,?,?)').bind(id(),user.id,tid,bid,text(d,'title',150,true),text(d,'text',6000,true),now()).run();
+    return json({ok:true});
+  }
+  requireUser(user,true,true);
+  if (path === 'admin') {
+    const [users,totals,proposals,audit,mailQueue]=await db.batch([
+      db.prepare('SELECT id,handle,display_name,email,email_verified_at,role,status,is_owner,application_note,created_at,reviewed_at FROM users ORDER BY created_at DESC LIMIT 500'),
+      db.prepare('SELECT status,COUNT(*) AS count FROM users GROUP BY status'),
+      db.prepare('SELECT p.*,u.display_name FROM proposals p JOIN users u ON u.id=p.user_id ORDER BY created_at DESC LIMIT 500'),
+      db.prepare("SELECT a.*,u.display_name FROM audit a JOIN users u ON u.id=a.user_id WHERE a.action IN ('user_status','user_role') ORDER BY a.id DESC LIMIT 30"),
+      db.prepare('SELECT COUNT(*) count FROM mail_outbox')
+    ]);
+    return json({users:users.results,totals:totals.results,proposals:proposals.results,audit:audit.results,pendingMail:mailQueue.results[0].count});
+  }
+  if (path === 'admin/role') {
+    if (!user.is_owner) fail(403,'רק בעל האתר רשאי למנות מנהלים ולהסיר הרשאת ניהול.');
+    const uid=text(d,'id',64,true), role=choice(d.role,['admin','member']);
+    if (!await verifyPassword(text(d,'currentPassword',128,true,false),user.password_hash)) fail(403,'הסיסמה הנוכחית שגויה.');
+    const target=await db.prepare('SELECT id,role,status,is_owner,email_verified_at FROM users WHERE id=?').bind(uid).first();
+    if (!target) fail(404,'המשתמש לא נמצא.');
+    if (target.is_owner || target.id===user.id) fail(403,'לא ניתן לשנות את הרשאות בעל האתר.');
+    if (target.status!=='approved') fail(403,'יש לאשר את המשתמש לכתיבה לפני מינויו למנהל.');
+    if (role==='admin' && !target.email_verified_at) fail(403,'יש לאמת את כתובת המייל לפני מינוי למנהל.');
+    if (target.role===role) return json({ok:true});
+    const stamp=now();
+    const result=await db.batch([
+      db.prepare("INSERT INTO audit(actor_id,user_id,action,old_status,new_status,created_at) SELECT ?,id,'user_role',role,?,? FROM users WHERE id=? AND status='approved' AND is_owner=0 AND (?='member' OR email_verified_at IS NOT NULL)").bind(user.id,role,stamp,uid,role),
+      db.prepare("UPDATE users SET role=?,reviewed_at=? WHERE id=? AND status='approved' AND is_owner=0 AND (?='member' OR email_verified_at IS NOT NULL)").bind(role,stamp,uid,role),
+      db.prepare('DELETE FROM sessions WHERE user_id=?').bind(uid)
+    ]);
+    if (!result[1].meta.changes) fail(409,'מצב החשבון השתנה בינתיים. רעננו ונסו שוב.');
+    return json({ok:true});
+  }
+  if (path === 'admin/user') {
+    const uid=text(d,'id',64,true), state=choice(d.status,['pending','approved','blocked']);
+    const u=await db.prepare('SELECT * FROM users WHERE id=?').bind(uid).first();
+    if (!u) fail(404,'המשתמש לא נמצא.');
+    if (u.role==='admin') fail(403,'לא ניתן לשנות את הרשאות בעל האתר.');
+    if(state==='approved' && !u.email_verified_at) fail(403,'יש להמתין לאימות כתובת המייל לפני אישור המשתמש.');
+    const actions=[
+      db.prepare("INSERT INTO audit(actor_id,user_id,action,old_status,new_status,created_at) SELECT ?,id,'user_status',status,?,? FROM users WHERE id=? AND role='member' AND (?<>'approved' OR email_verified_at IS NOT NULL)").bind(user.id,state,now(),uid,state),
+      db.prepare("UPDATE users SET status=?,reviewed_at=? WHERE id=? AND role='member' AND (?<>'approved' OR email_verified_at IS NOT NULL)").bind(state,now(),uid,state),
+      db.prepare("DELETE FROM sessions WHERE user_id=? AND ?='blocked' AND EXISTS(SELECT 1 FROM users WHERE id=? AND status='blocked')").bind(uid,state,uid)
+    ];
+    if(state==='approved' && u.status!=='approved') {
+      checkMail(env);
+      actions.push(db.prepare("INSERT INTO mail_outbox(id,recipient,subject,body,next_attempt_at) SELECT ?,email,?,?,? FROM users WHERE id=? AND email=? AND email_verified_at IS NOT NULL AND status='approved'").bind('approval:'+uid+':'+id(),'החשבון אושר — בית המדרש',`שלום ${u.display_name},\n\nחשבונכם אושר לכתיבה בבית המדרש. כעת אפשר לפרסם עמדות ותגובות.\n\nלכניסה לאתר:\n${checkMail(env).origin}/`,Math.floor(Date.now()/1000),uid,u.email));
+    }
+    const result=await db.batch(actions);
+    if(!result[1].meta.changes) fail(409,'מצב החשבון השתנה. רעננו ונסו שוב.');
+    await flushMail(db,env);
+    return json({ok:true});
+  }
+  if (path === 'admin/editorial') {
+    await db.prepare('INSERT INTO editorials(branch_id,summary,agreements,questions,status,updated_at) VALUES(?,?,?,?,?,?) ON CONFLICT(branch_id) DO UPDATE SET summary=excluded.summary,agreements=excluded.agreements,questions=excluded.questions,status=excluded.status,updated_at=excluded.updated_at')
+      .bind(branchId(d.branchId),text(d,'summary',8000,true),JSON.stringify(list(d,'agreements',8000)),JSON.stringify(list(d,'questions',8000)),choice(d.status,['open','disputed','agreed']),now()).run();
+    return json({ok:true});
+  }
+  if (path === 'admin/moderate') {
+    const table=choice(d.type,['position','comment'])==='position'?'positions':'comments';
+    if (typeof d.hidden!=='boolean') fail(400,'מצב הסתרה אינו תקין.');
+    const r=await db.prepare(`UPDATE ${table} SET hidden=? WHERE id=?`).bind(d.hidden?1:0,text(d,'id',64,true)).run();
+    if (!r.meta.changes) fail(404,'הפריט לא נמצא.');
+    return json({ok:true});
+  }
+  if (path === 'admin/proposal') {
+    const r=await db.prepare('UPDATE proposals SET status=? WHERE id=?').bind(choice(d.status,['reviewed','closed']),text(d,'id',64,true)).run();
+    if (!r.meta.changes) fail(404,'ההצעה לא נמצאה.');
+    return json({ok:true});
+  }
+  fail(404,'הפעולה לא נמצאה.');
+}
+
+export default {
+  async fetch(req, env) {
+    const isApi=new URL(req.url).pathname.startsWith('/api/');
+    let response;
+    try { response=isApi?await api(req,env):await env.ASSETS.fetch(req); }
+    catch(e) {
+      if (!(e instanceof ApiError)) console.error('Request failed:',e.message);
+      response=json({error:e instanceof ApiError?e.message:e.status===503?'שליחת מייל אינה זמינה כעת. נסו שוב מאוחר יותר.':'אירעה שגיאת שרת. נסו שוב מאוחר יותר.'},e.status||500);
+    }
+    response=new Response(response.body,response);
+    response.headers.set('X-Content-Type-Options','nosniff');
+    response.headers.set('Referrer-Policy','strict-origin-when-cross-origin');
+    response.headers.set('X-Frame-Options','DENY');
+    response.headers.set('Permissions-Policy','camera=(), microphone=(), geolocation=()');
+    response.headers.set('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
+    if (new URL(req.url).protocol==='https:') response.headers.set('Strict-Transport-Security','max-age=31536000');
+    if (isApi) response.headers.set('Cache-Control','no-store');
+    return response;
+  },
+  async scheduled(event, env) {
+    const t=Math.floor(Date.now()/1000);
+    await env.DB.batch([env.DB.prepare('DELETE FROM sessions WHERE expires_at<=?').bind(t),env.DB.prepare('DELETE FROM rate_limits WHERE expires_at<=?').bind(t),env.DB.prepare('DELETE FROM account_tokens WHERE expires_at<=?').bind(t)]);
+    await flushMail(env.DB,env);
+  }
+};

@@ -1,0 +1,11 @@
+node_modules/
+.wrangler/
+.dev.vars
+.env*
+dist/
+backup*.sql
+owner-setup-code.txt
+site-address.txt
+backups/
+playwright-report/
+test-results/
