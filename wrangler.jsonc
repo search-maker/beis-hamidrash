@@ -26,7 +26,7 @@
   "vars": {
     "MAIL_PROVIDER": "brevo",
     "MAIL_FROM_NAME": "בית המדרש הערוך",
-    "MAIL_FROM": "starsvisibility@gmail.com",
+    "MAIL_FROM": "beishamidrashhaeurech@gmail.com",
     "APP_ORIGIN": "https://beis-hamidrash.pages.dev"
   }
 }
