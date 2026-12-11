@@ -6,11 +6,18 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 
+// Exercise first-install discovery even when the checkout has a production DB binding.
+function copyInstallConfig(dir){
+ const config=JSON.parse(readFileSync('wrangler.jsonc','utf8'));
+ config.d1_databases[0].database_id='00000000-0000-0000-0000-000000000000';
+ writeFileSync(join(dir,'wrangler.jsonc'),JSON.stringify(config));
+}
+
 test('Deployment helper signs in, creates and binds D1, migrates, deploys, and preserves secrets on redeploy',()=>{
  const dir=mkdtempSync(join(tmpdir(),'beit-deploy-test-'));
  try {
   mkdirSync(join(dir,'node_modules/wrangler/bin'),{recursive:true});
-  copyFileSync('wrangler.jsonc',join(dir,'wrangler.jsonc'));
+  copyInstallConfig(dir);
   copyFileSync('scripts/deploy.mjs',join(dir,'deploy.mjs'));
   copyFileSync('scripts/address.mjs',join(dir,'address.mjs'));
   writeFileSync(join(dir,'node_modules/wrangler/bin/wrangler.js'),`
@@ -41,7 +48,7 @@ test('Deployment helper signs in, creates and binds D1, migrates, deploys, and p
   assert.equal(createHash('sha256').update(key).digest('hex'),state.secretHash);
   assert(!result.stdout.includes(key),'Setup secret must not be printed');
   // Simulate a fresh extraction with a database already created by a prior attempt.
-  copyFileSync('wrangler.jsonc',join(dir,'wrangler.jsonc'));
+  copyInstallConfig(dir);
   result=run(true);assert.equal(result.status,0,result.stderr);
   state=JSON.parse(readFileSync(join(dir,'fake-state.json')));
   assert.equal(state.commands.filter(x=>x==='secret put ADMIN_SETUP_CODE').length,1);
@@ -56,7 +63,7 @@ test('Missing mail setup stops an upgrade before changing the database or the li
  try{
   mkdirSync(join(dir,'node_modules/wrangler/bin'),{recursive:true});
   for(const file of ['deploy.mjs','address.mjs'])copyFileSync('scripts/'+file,join(dir,file));
-  copyFileSync('wrangler.jsonc',join(dir,'wrangler.jsonc'));
+  copyInstallConfig(dir);
   writeFileSync(join(dir,'node_modules/wrangler/bin/wrangler.js'),`const fs=require('node:fs');const args=process.argv.slice(2);fs.appendFileSync('calls.txt',args.join(' ')+'\\n');if(args.includes('--json')||args[0]==='secret')process.stdout.write('[]');`);
   const env={...process.env};for(const key of ['BREVO_API_KEY','RESEND_API_KEY','MAIL_FROM'])delete env[key];
   const result=spawnSync(process.execPath,['deploy.mjs','--yes'],{cwd:dir,encoding:'utf8',env,timeout:10000});
