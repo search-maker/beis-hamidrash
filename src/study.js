@@ -1,8 +1,9 @@
 import { checkMail } from './mail.js';
+import { mergeRoutes, mergeApi } from './merge.js';
 import { communityRoutes, communityApi, proofVisible, proofView, commentVisible } from './community.js';
 
 export const studyRoutes = {
- ...communityRoutes,
+ ...communityRoutes,...mergeRoutes,
  'study/tree':'GET','study/structure':'PUT','study/resource':'PUT','study/compare':'GET','study/summaries':'GET',
  'study/summary':'PUT','study/edit':'PUT','study/history':'GET','study/restore-version':'PUT','study/activity':'GET',
  'study/watches':'GET','study/watch':'PUT','study/inbox':'GET','study/read':'POST','study/progress':'GET','study/visit':'POST','study/report':'POST','study/reports':'GET','study/report-review':'PUT'
@@ -41,6 +42,7 @@ export async function studyApi(path,{db,user,d,url,env,h}) {
  const q=k=>url.searchParams.get(k);
  const nodeView=n=>({id:n.id,kind:n.kind,parentId:n.parent_id,topicId:n.topic_id,rank:n.rank,archived:!!n.archived,payload:JSON.parse(n.payload),updatedAt:n.updated_at,creatorId:n.created_by||null,creator:n.creator||null});
  const getTopic=async (v=q('topicId'))=>topicMeta(db,v,fail);
+ if(Object.hasOwn(mergeRoutes,path))return mergeApi(path,{db,user,d,url,h,readNode});
  if(Object.hasOwn(communityRoutes,path))return communityApi(path,{db,user,d,url,env,h,admin,active,readNode,topicMeta,publicEvent,eventSelect,eventView});
  const validRefs=async(tid,value)=>{
   if(!Array.isArray(value)||value.length>100||value.some(x=>typeof x!=='string'||x.length>80))fail(400,'הפניות אינן תקינות.');
@@ -53,11 +55,13 @@ export async function studyApi(path,{db,user,d,url,env,h}) {
   if(full)requireUser(user,true,true);
   const nodes=await all(db,'SELECT n.*,u.display_name AS creator FROM study_nodes n LEFT JOIN users u ON u.id=n.created_by'+(full?'':' WHERE '+active('n'))+' ORDER BY rank,id');
   const resources=await all(db,'SELECT r.*,u.display_name AS creator FROM study_resources r JOIN study_nodes n ON n.id=r.topic_id LEFT JOIN users u ON u.id=r.created_by'+(full?'':' WHERE r.archived=0 AND '+active('n'))+' ORDER BY r.rank,r.id');
-  return json({nodes:nodes.map(nodeView),resources:resources.map(r=>({id:r.id,topicId:r.topic_id,kind:r.kind,payload:JSON.parse(r.payload),rank:r.rank,archived:!!r.archived,updatedAt:r.updated_at,creatorId:r.created_by||null,creator:r.creator||null}))});
+  const merges=await all(db,'SELECT m.source_id AS sourceId,m.target_id AS targetId,m.topic_id AS topicId FROM study_branch_merges m JOIN study_nodes n ON n.id=m.target_id'+(full?'':' WHERE '+active('n')));
+  return json({merges,nodes:nodes.map(nodeView),resources:resources.map(r=>({id:r.id,topicId:r.topic_id,kind:r.kind,payload:JSON.parse(r.payload),rank:r.rank,archived:!!r.archived,updatedAt:r.updated_at,creatorId:r.created_by||null,creator:r.creator||null}))});
  }
  if(path==='study/structure'){
   requireUser(user,false,true);
   const existing=d.id?await readNode(db,d.id,null,fail,admin):null;
+  if(existing&&await first(db,'SELECT 1 FROM study_branch_merges WHERE source_id=?',existing.id))fail(409,'ענף זה מוזג; יש לערוך את הענף המאוחד.');
   const kind=existing?.kind||choice(d.kind,['topic','chapter','branch']);
   const nid=existing?.id||id();
   const parent=kind==='topic'?null:await readNode(db,d.parentId,kind==='chapter'?'topic':'chapter',fail);
@@ -119,7 +123,7 @@ export async function studyApi(path,{db,user,d,url,env,h}) {
   if(!Number.isInteger(d.rank)||d.rank<0||d.rank>100000||typeof d.archived!=='boolean')fail(400,'סדר או מצב פרסום לא תקין.');
   const p=d.payload;
   if(!p||typeof p!=='object'||Array.isArray(p))fail(400,'חסר תוכן.');
-  const branchIds=new Set((await all(db,"SELECT id FROM study_nodes WHERE topic_id=? AND kind='branch'",t.id)).map(x=>x.id));
+  const branchIds=new Set((await all(db,"SELECT id FROM study_nodes WHERE topic_id=? AND kind='branch' AND NOT EXISTS(SELECT 1 FROM study_branch_merges m WHERE m.source_id=study_nodes.id)",t.id)).map(x=>x.id));
   const refs=(value,max=100)=>{
    if(!Array.isArray(value)||value.length>max||value.some(x=>typeof x!=='string'||!branchIds.has(x)))fail(400,'ההפניות חייבות להיות לענפים בסוגיה זו.');
    return [...new Set(value)];

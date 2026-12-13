@@ -783,3 +783,39 @@ test('Public source attachments are binary, bounded, permissioned and hidden wit
  assert.equal((await owner.call('study/attachment-visibility','PUT',{id:fid,hidden:false,expectedUpdatedAt:hidden.updatedAt})).status,200);
  assert.equal((await download()).status,200);
 });
+
+
+test('Branch consolidation preserves IDs, source text, references, votes and rejects conflicting authors',async t=>{
+ const {mf,db}=await instance();t.after(()=>mf.dispose());
+ const owner=client(mf,'192.0.2.170'),author=client(mf,'192.0.2.171'),visitor=client(mf,'192.0.2.172');
+ const o=await owner.call('register','POST',registration('merge-owner',{adminCode:setupCode})),m=await author.call('register','POST',registration('merge-author'));
+ assert.equal(o.status,200);assert.equal(m.status,200);assert.equal((await owner.call('admin/user','POST',{id:m.data.me.id,status:'approved'})).status,200);
+ const tid=catalog.branches[bid].topicId,tree=(await owner.call('study/tree')).data;
+ const n=tree.nodes.find(x=>x.id===bid);
+ const make=title=>owner.call('study/structure','PUT',{kind:'branch',parentId:n.parentId,rank:999,archived:false,payload:{...n.payload,title,shortTitle:title}});
+ const src=await make('ענף כפול לבדיקה'),dest=await make('ענף יעד לבדיקה');assert.equal(src.status,200);assert.equal(dest.status,200);
+ const sourceId=src.data.id,targetId=dest.data.id;
+ assert.equal((await author.call('position','PUT',position({branchId:sourceId,thesis:'עמדה בענף המקורי'}))).status,200);
+ const original=(await visitor.call('branch?id='+sourceId)).data.positions[0];
+ const evidence=await author.call('study/resource','PUT',{topicId:tid,kind:'evidence',rank:998,archived:false,payload:{title:'ראיה במיזוג',category:'מקור',source:'ספר',claim:'תוכן',branches:[sourceId]}});
+ assert.equal(evidence.status,200);const rid=evidence.data.id;
+ assert.equal((await author.call('community/vote','PUT',{resourceId:rid,verdict:'agree'})).status,200);
+ assert.equal((await author.call('study/summary','PUT',{topicId:tid,body:'תמצית עם הפניה',refs:[sourceId]})).status,200);
+ const path='study/merge-preview?sourceId='+sourceId+'&targetId='+targetId;
+ assert.equal((await author.call(path)).status,403);
+ const p=await owner.call(path);assert.equal(p.status,200);assert.equal(p.data.canMerge,true);
+ const body={sourceId,targetId,sourceUpdatedAt:p.data.source.updatedAt,targetUpdatedAt:p.data.target.updatedAt,confirm:true};
+ assert.equal((await author.call('study/merge','POST',body)).status,403);
+ assert.equal((await owner.call('study/merge','POST',body)).status,200);
+ const current=await visitor.call('branch?id='+targetId);assert.equal(current.status,200);assert.equal(current.data.positions[0].id,original.id);assert.equal(current.data.positions[0].thesis,'עמדה בענף המקורי');
+ assert.equal((await visitor.call('branch?id='+sourceId)).status,404);
+ const after=(await visitor.call('study/tree')).data;assert(after.merges.some(x=>x.sourceId===sourceId&&x.targetId===targetId));assert(!after.nodes.some(n=>n.id===sourceId));
+ assert.deepEqual(after.resources.find(r=>r.id===rid).payload.branches,[targetId]);
+ assert.equal((await visitor.call('community/proof?id='+encodeURIComponent(rid))).data.votes.length,1);
+ assert.deepEqual((await author.call('study/summaries?topicId='+tid)).data.mine.refs,[targetId]);
+ const origins=await visitor.call('study/merge-origins?branchId='+targetId);assert.equal(origins.status,200);assert.equal(origins.data.origins[0].payload.title,'ענף כפול לבדיקה');
+ assert.equal((await visitor.call('study/history?type=position&id='+original.id)).status,200);
+ const second=await make('עוד ענף כפול');assert.equal(second.status,200);
+ assert.equal((await author.call('position','PUT',position({branchId:second.data.id,thesis:'עמדה נוספת'}))).status,200);
+ const conflict=await owner.call('study/merge-preview?sourceId='+second.data.id+'&targetId='+targetId);assert.equal(conflict.status,200);assert.equal(conflict.data.canMerge,false);assert.deepEqual(conflict.data.conflicts,['merge-author']);
+});

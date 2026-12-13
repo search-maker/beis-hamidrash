@@ -22,6 +22,7 @@ try {
  execFileSync(process.execPath,['--check','src/mail.js']);
  execFileSync(process.execPath,['--check','src/totp.js']);
  execFileSync(process.execPath,['--check','src/attachments.js']);
+ execFileSync(process.execPath,['--check','src/merge.js']);
  execFileSync(process.execPath,['--check','src/study.js']);
  execFileSync(process.execPath,['--check','src/community.js']);
  execFileSync(process.execPath,['--check','src/private.js']);
