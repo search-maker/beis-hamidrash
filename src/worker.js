@@ -130,11 +130,13 @@ async function readBody(req) {
   const reader = req.body?.getReader();
   if (!reader) fail(400, 'חסר תוכן.');
   const chunks = []; let size = 0;
+  const writing=['/api/position','/api/study/edit','/api/study/resource','/api/study/summary','/api/community/save'].includes(new URL(req.url).pathname);
+  const limit=writing?131072:65536;
   while (true) {
     const { done, value } = await reader.read();
     if (done) break;
     size += value.byteLength;
-    if (size > 65536) { await reader.cancel(); fail(413, 'הבקשה גדולה מדי.'); }
+    if (size > limit) { await reader.cancel(); fail(413, 'הבקשה גדולה מדי.'); }
     chunks.push(value);
   }
   const bytes = new Uint8Array(size); let offset=0;
@@ -157,7 +159,7 @@ async function api(req, env) {
   const routes = {
     ...studyRoutes,...privateRoutes,
     me:'GET', register:'POST', login:'POST', recover:'POST', 'password/reset':'POST', 'email/verify':'POST', 'email/resend':'POST', logout:'POST', profile:'PUT', branch:'GET', position:'PUT', comment:'POST', history:'GET', proposal:'POST',
-    admin:'GET', 'admin/pending-count':'GET', 'admin/user':'POST', 'admin/role':'POST', 'admin/editorial':'PUT', 'admin/moderate':'POST', 'admin/proposal':'POST'
+    admin:'GET', 'admin/mail':'GET', 'admin/mail-retry':'POST', 'admin/pending-count':'GET', 'admin/user':'POST', 'admin/role':'POST', 'admin/editorial':'PUT', 'admin/moderate':'POST', 'admin/proposal':'POST'
   };
   if (!Object.hasOwn(routes, path)) fail(404, 'הפעולה לא נמצאה.');
   if (routes[path] !== method) fail(405, 'שיטת בקשה אינה נתמכת.');
@@ -177,8 +179,9 @@ async function api(req, env) {
   if (Object.hasOwn(privateRoutes,path)) return privateApi(path,{db,user,d,url,h:{fail,json,text,requireUser,rate,now}});
   if (path === 'me') return json({ me:publicUser(user), ownerReady:!!await db.prepare('SELECT id FROM users WHERE is_owner=1').first() });
   if (path === 'register') {
-    const h = handle(d), name = text(d,'name',60,true), note = text(d,'applicationNote',600), email=emailAddress(d);
+    const h = handle(d), name = text(d,'name',60,true).normalize('NFKC').trim().replace(/ +/g,' '), note = text(d,'applicationNote',600), email=emailAddress(d);
     checkMail(env);
+    if(name.length>60||!name||/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u.test(name))fail(400,'כינוי לא תקין.');
     if (d.accept !== true) fail(400, 'יש להסכים לכללי ההשתתפות.');
     const owner = await db.prepare('SELECT id FROM users WHERE is_owner=1').first();
     const p=password(d,'password',owner?8:12);
@@ -193,6 +196,7 @@ async function api(req, env) {
       const notices=owner?await registrationNotices(db,env,{id:uid,display_name:name,handle:h,application_note:note}):[];
       await db.batch([insert,...notices]);
     } catch (e) {
+      if(/duplicate display name/i.test(e.message))fail(409,'הכינוי כבר בשימוש. בחרו כינוי אחר.');
       if (/UNIQUE constraint/i.test(e.message)) fail(409, 'שם הכניסה או כתובת המייל תפוסים, או שחשבון בעל האתר כבר הוקם.');
       throw e;
     }
@@ -252,14 +256,15 @@ async function api(req, env) {
   }
   if (path === 'profile') {
     requireUser(user);
-    const name=text(d,'name',60,true),email=emailAddress(d),changed=email!==user.email;
+    const email=emailAddress(d),changed=email!==user.email;
+    if(d.name!==undefined&&text(d,'name',60,true)!==user.display_name)fail(400,'הכינוי שנבחר בהרשמה קבוע ואינו ניתן לשינוי.');
     if (!await verifyPassword(text(d,'currentPassword',128,true,false),user.password_hash)) fail(403,'הסיסמה הנוכחית שגויה.');
     if(changed) {
       checkMail(env);
       const existing=await db.prepare('SELECT id FROM users WHERE email=? AND id<>?').bind(email,user.id).first();
       if(existing) fail(409,'כתובת המייל כבר משויכת לחשבון.');
     }
-    const updates=[db.prepare('UPDATE users SET display_name=?,email=?,email_verified_at=CASE WHEN email=? THEN email_verified_at ELSE NULL END WHERE id=?').bind(name,email,email,user.id)];
+    const updates=[db.prepare('UPDATE users SET email=?,email_verified_at=CASE WHEN email=? THEN email_verified_at ELSE NULL END WHERE id=?').bind(email,email,user.id)];
     if (d.password) {
       const hash=await hashPassword(password(d,'password',user.role==='admin'?12:8));
       updates.push(db.prepare('UPDATE users SET password_hash=? WHERE id=?').bind(hash,user.id),db.prepare('DELETE FROM sessions WHERE user_id=?').bind(user.id));
@@ -272,15 +277,35 @@ async function api(req, env) {
     return json({me:publicUser(updated),emailSent});
   }
   if (path === 'branch') {
-    const admin=user?.role==='admin'&&user.status==='approved', bid=await branchId(url.searchParams.get('id'),db,admin);
-    const positions=await db.prepare('SELECT p.*,u.display_name FROM positions p JOIN users u ON u.id=p.user_id WHERE p.branch_id=? AND (?=1 OR p.hidden=0) ORDER BY p.created_at LIMIT 500').bind(bid,admin?1:0).all();
-    const comments=await db.prepare('SELECT c.*,u.display_name FROM comments c JOIN users u ON u.id=c.user_id LEFT JOIN positions p ON p.id=c.target_id WHERE c.branch_id=? AND (?=1 OR ('+commentVisible('c','p')+')) ORDER BY c.created_at DESC LIMIT 500').bind(bid,admin?1:0).all();
-    const e=await db.prepare('SELECT * FROM editorials WHERE branch_id=?').bind(bid).first();
-    const ps=positions.results.map(positionView),cs=comments.results.reverse().map(c=>({id:c.id,userId:c.user_id,name:c.display_name,targetId:c.target_id,replyTo:c.reply_to,quotation:c.quotation||'',text:c.text,hidden:!!c.hidden,createdAt:c.created_at,updatedAt:c.updated_at||c.created_at}));
+    const admin=user?.role==='admin'&&user.status==='approved'&&!!user.email_verified_at, bid=await branchId(url.searchParams.get('id'),db,admin);
+    const readCursor=(await db.prepare('SELECT COALESCE(MAX(id),0) AS cursor FROM study_events').first()).cursor;
+    const page=Number(url.searchParams.get('offset')||0), focus=url.searchParams.get('authorId')||null, commentId=url.searchParams.get('commentId')||null;
+    let commentOffset=Number(url.searchParams.get('commentOffset')||0);
+    if(!Number.isSafeInteger(page)||page<0||page>1000000||!Number.isSafeInteger(commentOffset)||commentOffset<0||commentOffset>1000000||[focus,commentId].some(v=>v&&v.length>80))fail(400,'ערך לא תקין.');
+    const authorSelect="WITH authors AS (SELECT p.user_id FROM positions p WHERE p.branch_id=? AND (?=1 OR p.hidden=0) UNION SELECT c.user_id FROM comments c LEFT JOIN positions p ON p.id=c.target_id WHERE c.branch_id=? AND (?=1 OR ("+commentVisible('c','p')+"))) SELECT a.user_id FROM authors a JOIN users u ON u.id=a.user_id WHERE (? IS NULL OR a.user_id=?) ORDER BY u.display_name,a.user_id LIMIT 31 OFFSET ?";
+    const authorRows=await db.prepare(authorSelect).bind(bid,admin?1:0,bid,admin?1:0,focus,focus,page).all();
+    const authors=authorRows.results.slice(0,30).map(x=>x.user_id);
+    const filters=authors.length?' AND %s.user_id IN ('+authors.map(()=>'?').join(',')+')':' AND 1=0';
+    const pfilter=filters.replace('%s','p'),cfilter=filters.replace('%s','c');
+    const visible="(?=1 OR ("+commentVisible('c','p')+"))";
+    if(commentId&&focus){
+      const exact=await db.prepare('SELECT c.created_at,c.id FROM comments c LEFT JOIN positions p ON p.id=c.target_id WHERE c.branch_id=? AND c.id=? AND c.user_id=? AND '+visible).bind(bid,commentId,focus,admin?1:0).first();
+      if(exact){
+        const before=await db.prepare('SELECT COUNT(*) AS count FROM comments c LEFT JOIN positions p ON p.id=c.target_id WHERE c.branch_id=? AND c.user_id=? AND '+visible+' AND (c.created_at<? OR (c.created_at=? AND c.id<?))').bind(bid,focus,admin?1:0,exact.created_at,exact.created_at,exact.id).first();
+        commentOffset=Math.floor(before.count/500)*500;
+      }
+    }
+    const [positions,comments,e,mine]=await Promise.all([
+      db.prepare('SELECT p.*,u.display_name FROM positions p JOIN users u ON u.id=p.user_id WHERE p.branch_id=? AND (?=1 OR p.hidden=0)'+pfilter+' ORDER BY p.created_at,p.id').bind(bid,admin?1:0,...authors).all(),
+      db.prepare('SELECT c.*,u.display_name FROM comments c JOIN users u ON u.id=c.user_id LEFT JOIN positions p ON p.id=c.target_id WHERE c.branch_id=? AND '+visible+cfilter+' ORDER BY c.created_at,c.id LIMIT 501 OFFSET ?').bind(bid,admin?1:0,...authors,commentOffset).all(),
+      db.prepare('SELECT * FROM editorials WHERE branch_id=?').bind(bid).first(),
+      user?db.prepare('SELECT p.*,u.display_name FROM positions p JOIN users u ON u.id=p.user_id WHERE p.branch_id=? AND p.user_id=?').bind(bid,user.id).first():null
+    ]);
+    const ps=positions.results.map(positionView),cs=comments.results.slice(0,500).map(c=>({id:c.id,userId:c.user_id,name:c.display_name,targetId:c.target_id,replyTo:c.reply_to,quotation:c.quotation||'',text:c.text,hidden:!!c.hidden,createdAt:c.created_at,updatedAt:c.updated_at||c.created_at}));
     const byAuthor=new Map();
     for(const p of ps)byAuthor.set(p.userId,{userId:p.userId,name:p.name,position:p,replies:[]});
     for(const c of cs){if(!byAuthor.has(c.userId))byAuthor.set(c.userId,{userId:c.userId,name:c.name,position:null,replies:[]});byAuthor.get(c.userId).replies.push(c)}
-    return json({positions:ps,comments:cs,messages:[...byAuthor.values()],editorial:e?{summary:e.summary,agreements:JSON.parse(e.agreements),questions:JSON.parse(e.questions),status:e.status}:null});
+    return json({positions:ps,comments:cs,messages:[...byAuthor.values()],mine:mine?positionView(mine):null,readCursor,moreAuthors:authorRows.results.length>30,moreComments:comments.results.length>500,offset:page,commentOffset,authorId:focus,editorial:e?{summary:e.summary,agreements:JSON.parse(e.agreements),questions:JSON.parse(e.questions),status:e.status}:null});
   }
   if (path === 'position') {
     requireUser(user,false,true);
@@ -301,9 +326,10 @@ async function api(req, env) {
   }
   if (path === 'history') {
     const pid=url.searchParams.get('id'), p=await db.prepare('SELECT * FROM positions WHERE id=?').bind(pid).first();
-    if (!p || (p.hidden && user?.role!=='admin')) fail(404,'העמדה לא נמצאה.');
-    await branchId(p.branch_id,db,user?.role==='admin');
-    const r=await db.prepare("SELECT snapshot FROM position_history WHERE position_id=? AND (?=1 OR created_at>COALESCE((SELECT MAX(created_at) FROM study_events WHERE entity_type='position' AND entity_id=? AND action IN ('hide','restore')),'')) ORDER BY id DESC LIMIT 100").bind(pid,user?.role==='admin'?1:0,pid).all();
+    const admin=user?.role==='admin'&&user.status==='approved'&&!!user.email_verified_at;
+    if (!p || (p.hidden && !admin)) fail(404,'העמדה לא נמצאה.');
+    await branchId(p.branch_id,db,admin);
+    const r=await db.prepare("SELECT snapshot FROM position_history WHERE position_id=? AND (?=1 OR created_at>COALESCE((SELECT MAX(created_at) FROM study_events WHERE entity_type='position' AND entity_id=? AND action IN ('hide','restore')),'')) ORDER BY id DESC LIMIT 100").bind(pid,admin?1:0,pid).all();
     return json({history:r.results.map(x=>JSON.parse(x.snapshot))});
   }
   if (path === 'comment') {
@@ -343,6 +369,17 @@ async function api(req, env) {
     return json({ok:true});
   }
   requireUser(user,true,true);
+  if (path === 'admin/mail') {
+    const r=await db.prepare("SELECT id,recipient,subject,attempts,next_attempt_at FROM mail_outbox ORDER BY CASE WHEN attempts>=8 THEN 0 ELSE 1 END,next_attempt_at,id LIMIT 101").all();
+    const counts=await db.prepare("SELECT COUNT(*) AS total,COALESCE(SUM(attempts>=8),0) AS failed FROM mail_outbox").first();
+    return json({items:r.results.slice(0,100),more:r.results.length>100,...counts});
+  }
+  if (path === 'admin/mail-retry') {
+    const id=text(d,'id',240,true);
+    const r=await db.prepare("UPDATE mail_outbox SET attempts=0,next_attempt_at=? WHERE id=? AND attempts>=8").bind(Math.floor(Date.now()/1000),id).run();
+    if(!r.meta.changes)fail(409,'ההודעה אינה בתור הכשלים. רעננו.');
+    return json({ok:true});
+  }
   if (path === 'admin/pending-count') {
     const r=await db.prepare("SELECT COUNT(*) AS pending,COALESCE(SUM(email_verified_at IS NOT NULL),0) AS ready FROM users WHERE status='pending' AND role='member'").first();
     return json(r);
@@ -358,10 +395,10 @@ async function api(req, env) {
       db.prepare('SELECT status,COUNT(*) AS count FROM users GROUP BY status'),
       db.prepare('SELECT p.*,u.display_name FROM proposals p JOIN users u ON u.id=p.user_id ORDER BY created_at DESC LIMIT 500'),
       db.prepare("SELECT a.*,u.display_name FROM audit a JOIN users u ON u.id=a.user_id WHERE a.action IN ('user_status','user_role') ORDER BY a.id DESC LIMIT 30"),
-      db.prepare('SELECT COUNT(*) count FROM mail_outbox'),
+      db.prepare('SELECT COUNT(*) count,COALESCE(SUM(attempts>=8),0) AS failed FROM mail_outbox'),
       db.prepare("SELECT COUNT(*) AS count FROM users WHERE status='pending' AND role='member' AND email_verified_at IS NOT NULL")
     ]);
-    return json({users:users.results.slice(0,size),totals:totals.results,proposals:proposals.results,audit:audit.results,pendingMail:mailQueue.results[0].count,ready:ready.results[0].count,offset,more:users.results.length>size});
+    return json({users:users.results.slice(0,size),totals:totals.results,proposals:proposals.results,audit:audit.results,pendingMail:mailQueue.results[0].count,failedMail:mailQueue.results[0].failed,ready:ready.results[0].count,offset,more:users.results.length>size});
   }
   if (path === 'admin/role') {
     if (!user.is_owner) fail(403,'רק בעל האתר רשאי למנות מנהלים ולהסיר הרשאת ניהול.');

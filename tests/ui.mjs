@@ -70,9 +70,9 @@ try{
  await owner.goto(base+'/#'+tid+'/'+bid);
  assert(mails.some(m=>m.to[0].email==='ui-member@example.test'&&m.subject==='החשבון אושר — בית המדרש'));
  await member.locator('#account').click();await member.locator('#checkAccount').click();
- await member.locator('#editProfile').click();await member.locator('[name=name]').fill('משתתף מעודכן');await member.locator('[name=currentPassword]').fill(pass);
- await member.locator('#profileForm [type=submit]').click();await expect(member.locator('#account')).toHaveText('משתתף מעודכן');await member.locator('#close').click();
- await member.locator('#write').click();await member.locator('[name=thesis]').fill('עמדה שנכתבה לאחר אישור המנהל');await member.locator('#posForm [type=submit]').click();
+ await member.locator('#editProfile').click();await expect(member.locator('#profileForm [name=name]')).toHaveCount(0);await expect(member.locator('#profileForm')).toContainText('לא ניתן לשנות את הכינוי');await member.locator('[name=currentPassword]').fill(pass);
+ await member.locator('#profileForm [type=submit]').click();await expect(member.locator('#modalTitle')).toHaveText('החשבון שלי');await expect(member.locator('#account')).toHaveText('משתתף הבדיקה');await member.locator('#close').click();await expect(member.locator('#modal')).not.toBeVisible();
+ await member.locator('#write').click();await member.locator('[name=thesis]').fill('עמדה שנכתבה לאחר אישור המנהל');await expect(member.locator('#posForm .draft-state')).toContainText('הטיוטה נשמרה בחשבונך.');await member.locator('#close').click();await member.locator('#write').click();await expect(member.locator('#posForm .draft-state')).toContainText('קיימת טיוטה שמורה');member.once('dialog',d=>d.accept());await member.locator('#posForm [data-load-draft]').click();await expect(member.locator('[name=thesis]')).toHaveValue('עמדה שנכתבה לאחר אישור המנהל');await member.locator('#posForm [type=submit]').click();
  await expect(member.locator('.post.mine')).toContainText('עמדה שנכתבה לאחר אישור המנהל');
  await member.locator('#commentForm [name=text]').fill('תגובה מממשק הטלפון');await member.locator('#commentForm [type=submit]').click();await expect(member.locator('.comment').last()).toContainText('תגובה מממשק הטלפון');
  assert.equal(await member.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
@@ -84,10 +84,11 @@ try{
  await owner.locator('#refresh').click();await expect(owner.locator('#main')).toContainText('עמדה שנכתבה לאחר אישור המנהל');
 
  await expect(owner.locator('#search')).toHaveAttribute('placeholder','חיפוש בכל הסוגיות, למשל: הכסיף, דומה לדג…');
+ await owner.locator('#search').fill('עמדה שנכתבה לאחר אישור המנהל');await owner.locator('#advancedSearch').click();await owner.locator('#advancedSearchForm [name=type]').selectOption('position');await owner.locator('#advancedSearchForm [type=submit]').click();await expect(owner.locator('#advancedResults')).toContainText('משתתף הבדיקה');await owner.locator('#advancedResults [data-result]').first().click();await expect(owner.locator('.focused-content')).toContainText('עמדה שנכתבה לאחר אישור המנהל');await owner.locator('#allBranchAuthors').click();await expect(owner.locator('#allBranchAuthors')).toHaveCount(0);
  await expect(owner.locator('[data-author-message]').filter({hasText:'עמדה שנכתבה לאחר אישור המנהל'})).toHaveCount(1);
  await expect(owner.locator('[data-author-message]').filter({hasText:'עמדה שנכתבה לאחר אישור המנהל'})).toContainText('תגובה מממשק הטלפון');
  await owner.locator('[data-author-message]').filter({hasText:'עמדה שנכתבה לאחר אישור המנהל'}).locator('.posthead [data-author-id]').click();
- await expect(owner.locator('#modalTitle')).toHaveText('כל דברי משתתף מעודכן');
+ await expect(owner.locator('#modalTitle')).toHaveText('כל דברי משתתף הבדיקה');
  await expect(owner.locator('#authorWorks')).toContainText('עמדה שנכתבה לאחר אישור המנהל');
  await expect(owner.locator('#authorWorks')).toContainText('תמצית המשתתף');
  await expect(owner.locator('.profile-header [data-private-user]')).toBeVisible();
@@ -169,7 +170,7 @@ try{
  await member.locator('#close').click();
  await owner.locator('#privateMessages').click();
  await expect(owner.locator('#modalTitle')).toHaveText('הודעות פרטיות');
- await owner.locator('.private-conversation').filter({hasText:'משתתף מעודכן'}).click();
+ await owner.locator('.private-conversation').filter({hasText:'משתתף הבדיקה'}).click();
  await expect(owner.locator('#privateThread')).toContainText('שאלה פרטית מאת המשתתף');
  await owner.locator('#privateSendForm [name=body]').fill('תשובה פרטית מאת העורך');
  await owner.locator('#privateSendForm [type=submit]').click();
@@ -191,7 +192,7 @@ try{
  await owner.locator('#roleForm [name=currentPassword]').fill(pass);await owner.locator('#roleForm [type=submit]').click();
  await expect(owner.locator('#adminUsers .adminitem').filter({hasText:memberHandle})).toContainText('הסרת הרשאת ניהול');
  await member.reload();await member.locator('#account').click();await member.locator('[name=handle]').fill(memberHandle);await member.locator('[name=password]').fill(pass);await member.locator('#authForm [type=submit]').click();
- await expect(member.locator('#account')).toHaveText('משתתף מעודכן');
+ await expect(member.locator('#account')).toHaveText('משתתף הבדיקה');
  await member.locator('#account').click();await member.locator('#adminOpen').click();
  await expect(member.locator('#adminUsers [data-role]')).toHaveCount(0);await member.locator('#close').click();
  await member.locator('#account').click();await member.locator('#logout').click();
@@ -200,14 +201,14 @@ try{
  const reset=emailToken(mails,'ui-member@example.test','reset-password');assert(reset);
  await member.goto(base+'/#reset-password/'+reset);await member.locator('#emailActionForm [name=password]').fill('New-UI-password-123');await member.locator('#emailActionForm [name=confirmPassword]').fill('New-UI-password-123');
  await member.locator('#emailActionForm [type=submit]').click();await expect(member.locator('#modalTitle')).toHaveText('הסיסמה עודכנה');await member.locator('#emailActionDone').click();
- await member.locator('[name=handle]').fill(memberHandle);await member.locator('[name=password]').fill('New-UI-password-123');await member.locator('#authForm [type=submit]').click();await expect(member.locator('#account')).toHaveText('משתתף מעודכן');
+ await member.locator('[name=handle]').fill(memberHandle);await member.locator('[name=password]').fill('New-UI-password-123');await member.locator('#authForm [type=submit]').click();await expect(member.locator('#account')).toHaveText('משתתף הבדיקה');
 
  // Direct link works on mobile for a verified additional administrator.
  await member.goto(base+'/#admin');
  await expect(member.locator('#adminAccessButton')).toBeVisible();
  await expect(member.locator('#adminPanel')).toContainText('בקשות הרשמה ומשתתפים');
  await member.locator('#adminFilter').selectOption('all');
- await expect(member.locator('#adminUsers')).toContainText('משתתף מעודכן');
+ await expect(member.locator('#adminUsers')).toContainText('משתתף הבדיקה');
  await expect(member.locator('#adminUsers [data-role]')).toHaveCount(0);
  assert.equal(await member.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
  // Logged-out direct link shows only a login prompt, never administrator records.

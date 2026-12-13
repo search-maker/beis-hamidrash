@@ -111,10 +111,11 @@ test('Real Workers + D1 registration, permissions, content, and recovery',async 
  });
  await t.test('profile requires current password and changing password revokes other sessions',async()=>{
   const second=client(mf,'192.0.2.4');assert.equal((await second.call('login','POST',{handle:'member',password:pass})).status,200);
-  assert.equal((await member.call('profile','PUT',{name:'שם חדש',email:'member@example.test',currentPassword:'incorrect'})).status,403);
-  assert.equal((await member.call('profile','PUT',{name:'שם חדש',email:'member@example.test',currentPassword:pass,password:'changed-password-123'})).status,200);
+  assert.equal((await member.call('profile','PUT',{name:'member',email:'member@example.test',currentPassword:'incorrect'})).status,403);
+  assert.equal((await member.call('profile','PUT',{name:'שם חדש',email:'member@example.test',currentPassword:pass})).status,400);
+  assert.equal((await member.call('profile','PUT',{email:'member@example.test',currentPassword:pass,password:'changed-password-123'})).status,200);
   assert.equal((await second.call('me')).data.me,null);
-  assert.equal((await member.call('me')).data.me.name,'שם חדש');
+  assert.equal((await member.call('me')).data.me.name,'member');
   assert.equal((await second.call('login','POST',{handle:'member',password:pass})).status,401);
  });
  await t.test('email password reset is single-use and revokes every old session',async()=>{
@@ -484,7 +485,7 @@ test('Multiword handles, simpler passwords and private correspondence with isola
   assert.equal((await b.call('login','POST',{handle:'לומד הלכה',password:'סיסמהארוכה'})).status,200);
   const d=await a.call('profile','PUT',{name:'אוהב תורה',email:'dm-a@example.test',currentPassword:'abcdefgh',password:'simplexx'});assert.equal(d.status,200);
   assert.equal((await a.call('login','POST',{handle:'אוהב תורה',password:'simplexx'})).status,200);
-  assert.equal((await owner.call('profile','PUT',{name:'מנהל',email:'dm-owner@example.test',currentPassword:pass,password:'abcdefgh'})).status,400);
+  assert.equal((await owner.call('profile','PUT',{email:'dm-owner@example.test',currentPassword:pass,password:'abcdefgh'})).status,400);
  });
  await t.test('Send, reply, read and list private messages without leaking public or admin data',async()=>{
   assert.equal((await visitor.call('private/inbox')).status,401);
@@ -657,4 +658,68 @@ test('Admin dashboard counts, filters and pages registration requests without di
  assert.equal(page1.status,200);assert.equal(page2.status,200);assert.equal(page1.data.users.length,100);assert.equal(page1.data.more,true);assert.equal(page2.data.users.length,2);assert.equal(page2.data.more,false);
  assert.equal(new Set([...page1.data.users,...page2.data.users].map(x=>x.id)).size,102);
  assert.deepEqual((await owner.call('admin/pending-count')).data,{pending:102,ready:101});
+});
+
+
+test('Practical reliability: permanent nicknames, draft conflicts, search, reading progress, moderation and restoration',async t=>{
+ const {mf,db}=await instance();t.after(()=>mf.dispose());
+ const owner=client(mf,'192.0.2.110'),author=client(mf,'192.0.2.111'),reader=client(mf,'192.0.2.112'),visitor=client(mf,'192.0.2.113');
+ const ro=await owner.call('register','POST',registration('reliable-owner',{adminCode:setupCode})),ra=await author.call('register','POST',registration('reliable-author')),rr=await reader.call('register','POST',registration('reliable-reader'));
+ assert.equal(ro.status,200);assert.equal(ra.status,200);assert.equal(rr.status,200);
+ const uid=ra.data.me.id,tid=catalog.branches[bid].topicId;
+ for(const id of [uid,rr.data.me.id])assert.equal((await owner.call('admin/user','POST',{id,status:'approved'})).status,200);
+ assert.equal((await visitor.call('register','POST',registration('duplicate-nick',{name:'reliable-author'}))).status,409);
+ assert.equal((await author.call('profile','PUT',{name:'new nickname',email:'reliable-author@example.test',currentPassword:pass})).status,400);
+ const draft={kind:'draft',key:'reliable-draft',payload:{form:'position',title:'טיוטה פרטית',fields:{thesis:'טיוטה ראשונה'}}};
+ const saved=await author.call('community/save','PUT',{...draft,expectedUpdatedAt:null});assert.equal(saved.status,200,JSON.stringify(saved.data));
+ assert.equal((await reader.call('community/draft?key=reliable-draft')).data.draft,null);
+ assert.equal((await visitor.call('community/draft?key=reliable-draft')).status,401);
+ const update=await author.call('community/save','PUT',{...draft,payload:{...draft.payload,fields:{thesis:'טיוטה שנייה'}},expectedUpdatedAt:saved.data.updatedAt});assert.equal(update.status,200);
+ assert.equal((await author.call('community/save','PUT',{...draft,expectedUpdatedAt:saved.data.updatedAt})).status,409);
+ assert.equal((await author.call('community/save','PUT',{kind:'draft',key:draft.key,remove:true,expectedUpdatedAt:saved.data.updatedAt})).status,409);
+ assert.equal((await author.call('community/draft?key=reliable-draft')).data.draft.payload.fields.thesis,'טיוטה שנייה');
+ assert.equal((await author.call('position','PUT',position({thesis:'בירור מיוחד בדעת רבנו תם'}))).status,200);
+ let p=(await visitor.call('branch?id='+bid)).data.positions[0];
+ const search=await visitor.call('community/search?q='+encodeURIComponent('ר״ת')+'&type=position&userId='+uid+'&topicId='+tid);
+ assert.equal(search.status,200,JSON.stringify(search.data));assert(search.data.results.some(r=>r.id===p.id&&r.user_id===uid));
+ assert.equal((await visitor.call('community/search?q='+encodeURIComponent('טיוטה שנייה'))).data.results.length,0);
+ const prog=await reader.call('study/progress?topicId='+tid);assert.equal(prog.status,200,JSON.stringify(prog.data));let stat=prog.data.branches.find(x=>x.id===bid);assert.equal(stat.writers,1);assert.equal(stat.unread,true);
+ assert.equal((await reader.call('study/visit','POST',{branchId:bid,cursor:stat.cursor})).status,200);
+ assert.equal((await reader.call('study/progress?topicId='+tid)).data.branches.find(x=>x.id===bid).unread,false);
+ const n=(await owner.call('study/tree')).data.nodes.find(x=>x.id===bid);
+ assert.equal((await owner.call('study/structure','PUT',{id:n.id,kind:n.kind,parentId:n.parentId,rank:n.rank,archived:false,payload:{...n.payload,sides:{...n.payload.sides,pro:'שינוי מהותי'}},expectedUpdatedAt:n.updatedAt})).status,409);
+ const changed=await author.call('position','PUT',position({thesis:'נוסח שני',expectedUpdatedAt:p.updatedAt}));assert.equal(changed.status,200);
+ assert.equal((await reader.call('study/progress?topicId='+tid)).data.branches.find(x=>x.id===bid).unread,true);
+ const hist=await author.call('study/history?type=position&id='+p.id);assert.equal(hist.status,200);assert.equal(hist.data.canRestore,true);assert.equal(hist.data.versions[0].before.thesis,'בירור מיוחד בדעת רבנו תם');
+ const restore={type:'position',id:p.id,versionId:hist.data.versions[0].id,which:'before',expectedUpdatedAt:hist.data.revision};
+ assert.equal((await reader.call('study/restore-version','PUT',restore)).status,403);
+ assert.equal((await author.call('study/restore-version','PUT',restore)).status,200);
+ assert.equal((await author.call('study/restore-version','PUT',restore)).status,409);
+ p=(await visitor.call('branch?id='+bid)).data.positions[0];assert.equal(p.thesis,'בירור מיוחד בדעת רבנו תם');assert.equal(p.userId,uid);
+ assert.equal((await reader.call('study/report','POST',{type:'position',id:p.id,reason:'פנייה פרטית לגבאי'})).status,200);
+ assert.equal((await reader.call('study/report','POST',{type:'position',id:p.id,reason:'פנייה כפולה'})).status,409);
+ assert.equal((await reader.call('study/reports')).status,403);
+ const reports=await owner.call('study/reports');assert.equal(reports.status,200);assert.equal(reports.data.reports.length,1);
+ assert.equal((await owner.call('study/report-review','PUT',{id:reports.data.reports[0].id,status:'closed',expectedUpdatedAt:reports.data.reports[0].updated_at,note:'טופל'})).status,200);
+ assert.equal((await owner.call('study/reports')).data.reports.length,0);
+ await db.prepare("INSERT INTO mail_outbox(id,recipient,subject,body,next_attempt_at,attempts) VALUES('failed-test','office@example.test','בדיקה','אין לחשוף תוכן',0,8)").run();
+ assert.equal((await reader.call('admin/mail')).status,403);
+ const mail=await owner.call('admin/mail');assert.equal(mail.status,200);assert.equal(mail.data.failed,1);assert(!JSON.stringify(mail.data).includes('אין לחשוף תוכן'));
+ assert.equal((await owner.call('admin/mail-retry','POST',{id:'failed-test'})).status,200);
+ assert.equal((await owner.call('admin/mail')).data.failed,0);
+ await t.test('Branch and search pagination preserve every author and exact targeting',async()=>{
+  const statements=[];
+  for(let i=0;i<35;i++){
+   const id='page-user-'+String(i).padStart(2,'0');
+   statements.push(db.prepare("INSERT INTO users(id,handle,display_name,password_hash,recovery_hash,role,status,created_at,email,email_verified_at) VALUES(?,?,?,'x','','member','approved','2026-01-01',?,'2026-01-01')").bind(id,id,id,id+'@example.test'));
+   statements.push(db.prepare("INSERT INTO positions(id,branch_id,user_id,side,thesis,status,created_at,updated_at) VALUES(?,?,?,?,?,'open','2026-01-01','2026-01-01')").bind(id+'-position',bid,id,side,'מונח יחודי לדפדוף '+i));
+  }
+  for(let i=0;i<statements.length;i+=20)await db.batch(statements.slice(i,i+20));
+  const first=await visitor.call('branch?id='+bid),second=await visitor.call('branch?id='+bid+'&offset=30');
+  assert.equal(first.status,200,JSON.stringify(first.data));assert.equal(second.status,200);assert.equal(first.data.messages.length,30);assert.equal(second.data.messages.length,6);assert.equal(first.data.moreAuthors,true);
+  assert.equal(new Set([...first.data.messages,...second.data.messages].map(x=>x.userId)).size,36);
+  const focus=await visitor.call('branch?id='+bid+'&authorId=page-user-34');assert.equal(focus.data.positions.length,1);assert.equal(focus.data.positions[0].userId,'page-user-34');
+  const q='community/search?type=position&q='+encodeURIComponent('מונח יחודי לדפדוף');
+  const a=await visitor.call(q),b=await visitor.call(q+'&offset=25');assert.equal(a.status,200);assert.equal(a.data.results.length,25);assert.equal(b.data.results.length,10);assert.equal(new Set([...a.data.results,...b.data.results].map(x=>x.id)).size,35);
+ });
 });
