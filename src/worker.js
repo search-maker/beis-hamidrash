@@ -1,6 +1,8 @@
 import { checkMail, sendAccountLink, queuedMail, flushMail } from './mail.js';
 import { studyRoutes, studyApi, branchMeta, topicMeta, queueStudyMail } from './study.js';
 import { commentVisible } from './community.js';
+import { factorSecret, encryptFactor, otpStep, recoverySet, consumeFactor } from './totp.js';
+import { attachmentRoutes, attachmentsApi } from './attachments.js';
 import { privateRoutes, privateApi } from './private.js';
 
 const SESSION_SECONDS = 7 * 86400;
@@ -68,7 +70,7 @@ async function branchId(value,db,includeArchived=false) {
   return (await branchMeta(db,value,fail,includeArchived)).id;
 }
 function publicUser(u) {
-  return u ? { id: u.id, handle: u.handle, name: u.display_name, email:u.email, emailVerified:!!u.email_verified_at, role: u.role, status: u.status, isOwner:!!u.is_owner, reviewedAt: u.reviewed_at } : null;
+  return u ? { id: u.id, handle: u.handle, name: u.display_name, email:u.email, emailVerified:!!u.email_verified_at, role: u.role, status: u.status, isOwner:!!u.is_owner, twoFactor:!!u.totp_secret, reviewedAt: u.reviewed_at } : null;
 }
 function cookie(req, token = '', age = SESSION_SECONDS) {
   return `bm_session=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${age}${new URL(req.url).protocol === 'https:' ? '; Secure' : ''}`;
@@ -85,9 +87,10 @@ function requireUser(user, admin = false, approved = false) {
   if (approved && !user.email_verified_at && !(user.is_owner && !user.email)) fail(403,'יש לאמת את כתובת המייל לפני ביצוע הפעולה.');
   return user;
 }
-async function newSession(db, userId, req, extra = {}) {
-  const token = random();
-  await db.prepare('INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)').bind(await sha(token), userId, Math.floor(Date.now()/1000)+SESSION_SECONDS).run();
+async function newSession(db, userId, req, extra = {}, guard=null) {
+  const token = random(),hash=await sha(token),expires=Math.floor(Date.now()/1000)+SESSION_SECONDS;
+  if(guard){const inserted=await db.prepare("INSERT INTO sessions(token_hash,user_id,expires_at) SELECT ?,id,? FROM users WHERE id=? AND password_hash=? AND totp_secret IS ? AND status<>'blocked'").bind(hash,expires,userId,guard.password_hash,guard.totp_secret??null).run();if(!inserted.meta.changes)fail(409,'פרטי החשבון השתנו. נסו להתחבר שוב.');}
+  else await db.prepare('INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)').bind(hash,userId,expires).run();
   const user = await db.prepare('SELECT * FROM users WHERE id=?').bind(userId).first();
   return json({ me: publicUser(user), ...extra }, 200, { 'Set-Cookie': cookie(req, token) });
 }
@@ -157,14 +160,14 @@ async function api(req, env) {
   const writes = !['GET','HEAD'].includes(method);
   if (writes && (req.headers.get('Origin') !== url.origin || req.headers.get('Sec-Fetch-Site') === 'cross-site')) fail(403, 'מקור הבקשה אינו מורשה.');
   const routes = {
-    ...studyRoutes,...privateRoutes,
-    me:'GET', register:'POST', login:'POST', recover:'POST', 'password/reset':'POST', 'email/verify':'POST', 'email/resend':'POST', logout:'POST', profile:'PUT', branch:'GET', position:'PUT', comment:'POST', history:'GET', proposal:'POST',
+    ...studyRoutes,...privateRoutes,...attachmentRoutes,
+    me:'GET', register:'POST', login:'POST','security/setup':'POST','security/enable':'POST','security/disable':'POST','security/recovery-codes':'POST','backup/status':'GET','backup/config':'PUT', recover:'POST', 'password/reset':'POST', 'email/verify':'POST', 'email/resend':'POST', logout:'POST', profile:'PUT', branch:'GET', position:'PUT', comment:'POST', history:'GET', proposal:'POST',
     admin:'GET', 'admin/mail':'GET', 'admin/mail-retry':'POST', 'admin/pending-count':'GET', 'admin/user':'POST', 'admin/role':'POST', 'admin/editorial':'PUT', 'admin/moderate':'POST', 'admin/proposal':'POST'
   };
   if (!Object.hasOwn(routes, path)) fail(404, 'הפעולה לא נמצאה.');
   if (routes[path] !== method) fail(405, 'שיטת בקשה אינה נתמכת.');
   const user = await session(req, db);
-  const d = writes ? await readBody(req) : {};
+  const d = writes && path!=='study/attachment-upload' ? await readBody(req) : {};
   if (['register','login','recover','password/reset','email/verify'].includes(path)) {
     const ip = req.headers.get('CF-Connecting-IP') || 'local';
     await rate(db, 'auth:'+await sha(ip), 30, 900);
@@ -175,6 +178,7 @@ async function api(req, env) {
     requireUser(user);
     await rate(db, 'write:'+user.id, 120, 60);
   }
+  if (Object.hasOwn(attachmentRoutes,path)){if(path==='study/attachment-upload'){requireUser(user,false,true);await rate(db,'upload:'+user.id,10,3600);}return attachmentsApi(path,{db,user,d,url,req,h:{fail,json,text,requireUser,id}});}
   if (Object.hasOwn(studyRoutes,path)) return studyApi(path,{db,user,d,url,env,h:{fail,json,text,list,choice,requireUser,id}});
   if (Object.hasOwn(privateRoutes,path)) return privateApi(path,{db,user,d,url,h:{fail,json,text,requireUser,rate,now}});
   if (path === 'me') return json({ me:publicUser(user), ownerReady:!!await db.prepare('SELECT id FROM users WHERE is_owner=1').first() });
@@ -209,7 +213,67 @@ async function api(req, env) {
     const u=await db.prepare('SELECT * FROM users WHERE handle=?').bind(handle(d)).first();
     const valid = await verifyPassword(text(d,'password',128,true,false),u?.password_hash);
     if (!u || !valid || u.status==='blocked') fail(401,'שם הכניסה או הסיסמה שגויים, או שהחשבון חסום.');
-    return newSession(db,u.id,req);
+    if(u.totp_secret){
+      if(!d.otp)return json({needsOtp:true});
+      await rate(db,'factor:'+u.id,10,900);
+      if(!await consumeFactor(db,u,d.otp,env))fail(401,'קוד האימות אינו תקין או כבר נוצל.');
+    }
+    return newSession(db,u.id,req,{},u);
+  }
+  if(path.startsWith('backup/')){
+    requireUser(user,true,true);
+    if(!user.is_owner||!user.email_verified_at)fail(403,'הגיבוי העצמאי מסור לבעל האתר בלבד.');
+    if(path==='backup/status'){
+      const config=await db.prepare('SELECT fingerprint,updated_at FROM study_backup_config WHERE singleton=1').first();
+      const runs=await db.prepare('SELECT * FROM study_backup_runs ORDER BY completed_at DESC LIMIT 20').all();
+      return json({config,runs:runs.results});
+    }
+    if(!await verifyPassword(text(d,'currentPassword',128,true,false),user.password_hash))fail(403,'הסיסמה הנוכחית שגויה.');
+    if(user.totp_secret){await rate(db,'factor:'+user.id,10,900);if(!await consumeFactor(db,user,d.otp,env))fail(403,'נדרש קוד אימות תקין שטרם נוצל.');}
+    if(d.confirm!==true)fail(400,'יש לאשר שמירת המפתח הפרטי.');
+    const publicKey=text(d,'publicKey',2000,true);let der,key;
+    try{if(!/^[A-Za-z0-9+/]+={0,2}$/.test(publicKey))throw Error();der=Uint8Array.from(atob(publicKey),c=>c.charCodeAt(0));key=await crypto.subtle.importKey('spki',der,{name:'RSA-OAEP',hash:'SHA-256'},false,['encrypt']);if(key.algorithm.modulusLength<3072||key.algorithm.modulusLength>4096)throw Error()}catch{fail(400,'מפתח הגיבוי הציבורי אינו תקין.');}
+    const fingerprint=hex(await crypto.subtle.digest('SHA-256',der));
+    const old=await db.prepare('SELECT fingerprint FROM study_backup_config WHERE singleton=1').first();
+    if((old?.fingerprint||null)!==d.expectedFingerprint)fail(409,'הגדרות הגיבוי השתנו. פתחו אותן מחדש.');
+    const result=await db.prepare('INSERT INTO study_backup_config(singleton,public_key,fingerprint,updated_at,updated_by) VALUES(1,?,?,?,?) ON CONFLICT(singleton) DO UPDATE SET public_key=excluded.public_key,fingerprint=excluded.fingerprint,updated_at=excluded.updated_at,updated_by=excluded.updated_by WHERE study_backup_config.fingerprint=?').bind(publicKey,fingerprint,now(),user.id,old?.fingerprint||'').run();
+    if(!result.meta.changes)fail(409,'הגדרות הגיבוי השתנו.');
+    return json({ok:true,fingerprint});
+  }
+  if(path.startsWith('security/')){
+    requireUser(user,false,true);
+    if(!user.email_verified_at)fail(403,'יש לאמת תחילה את כתובת המייל.');
+    if(user.role!=='admin'&&!user.totp_secret)fail(403,'אימות דו-שלבי זמין לחשבונות הגבאים.');
+    await rate(db,'security:'+user.id,10,900);
+    if(!await verifyPassword(text(d,'currentPassword',128,true,false),user.password_hash))fail(403,'הסיסמה הנוכחית שגויה.');
+    if(path==='security/setup'){
+      if(user.totp_secret)fail(409,'אימות דו-שלבי כבר מופעל.');
+      const secret=factorSecret(),pending=await encryptFactor(secret,user.id,env);
+      const result=await db.prepare('UPDATE users SET totp_pending=?,totp_pending_at=? WHERE id=? AND totp_secret IS NULL AND password_hash=?').bind(pending,Math.floor(Date.now()/1000),user.id,user.password_hash).run();
+      if(!result.meta.changes)fail(409,'פרטי החשבון השתנו.');
+      return json({secret,expiresIn:600});
+    }
+    if(path==='security/enable'){
+      if(user.totp_secret||!user.totp_pending||user.totp_pending_at<Math.floor(Date.now()/1000)-600)fail(409,'יש להתחיל הגדרה חדשה.');
+      const step=await otpStep(user.totp_pending,user.id,d.otp,env);
+      if(step===null)fail(400,'קוד האימות אינו תקין.');
+      const recovery=await recoverySet(user.id);
+      const result=await db.batch([
+       db.prepare('UPDATE users SET totp_secret=totp_pending,totp_pending=NULL,totp_pending_at=NULL,totp_last_step=?,totp_recovery_codes=? WHERE id=? AND totp_secret IS NULL AND totp_pending=? AND password_hash=? AND totp_pending_at>=?').bind(step,recovery.hashes,user.id,user.totp_pending,user.password_hash,Math.floor(Date.now()/1000)-600),
+       db.prepare('DELETE FROM sessions WHERE user_id=? AND EXISTS(SELECT 1 FROM users WHERE id=? AND totp_secret=? AND totp_recovery_codes=?)').bind(user.id,user.id,user.totp_pending,recovery.hashes)
+      ]);
+      if(!result[0].meta.changes)fail(409,'פרטי ההגדרה השתנו. נסו שוב.');
+      return newSession(db,user.id,req,{recoveryCodes:recovery.codes},{...user,totp_secret:user.totp_pending});
+    }
+    if(!user.totp_secret)fail(409,'אימות דו-שלבי אינו מופעל.');
+    if(!await consumeFactor(db,user,d.otp,env))fail(403,'קוד האימות אינו תקין או כבר נוצל.');
+    const recovery=path==='security/recovery-codes'?await recoverySet(user.id):null;
+    const result=await db.batch([
+      db.prepare(recovery?'UPDATE users SET totp_recovery_codes=? WHERE id=? AND totp_secret=? AND password_hash=?':'UPDATE users SET totp_recovery_codes=?,totp_secret=NULL,totp_pending=NULL,totp_pending_at=NULL,totp_last_step=-1 WHERE id=? AND totp_secret=? AND password_hash=?').bind(recovery?.hashes||'[]',user.id,user.totp_secret,user.password_hash),
+      db.prepare('DELETE FROM sessions WHERE user_id=?').bind(user.id)
+    ]);
+    if(!result[0].meta.changes)fail(409,'פרטי החשבון השתנו.');
+    return newSession(db,user.id,req,recovery?{recoveryCodes:recovery.codes}:{},{...user,totp_secret:recovery?user.totp_secret:null});
   }
   if (path === 'recover') {
     checkMail(env);
@@ -259,6 +323,7 @@ async function api(req, env) {
     const email=emailAddress(d),changed=email!==user.email;
     if(d.name!==undefined&&text(d,'name',60,true)!==user.display_name)fail(400,'הכינוי שנבחר בהרשמה קבוע ואינו ניתן לשינוי.');
     if (!await verifyPassword(text(d,'currentPassword',128,true,false),user.password_hash)) fail(403,'הסיסמה הנוכחית שגויה.');
+    if(user.totp_secret){await rate(db,'factor:'+user.id,10,900);if(!await consumeFactor(db,user,d.otp,env))fail(403,'נדרש קוד אימות תקין שטרם נוצל.');}
     if(changed) {
       checkMail(env);
       const existing=await db.prepare('SELECT id FROM users WHERE email=? AND id<>?').bind(email,user.id).first();
@@ -479,7 +544,7 @@ export default {
     response.headers.set('Referrer-Policy','strict-origin-when-cross-origin');
     response.headers.set('X-Frame-Options','DENY');
     response.headers.set('Permissions-Policy','camera=(), microphone=(), geolocation=()');
-    response.headers.set('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
+    response.headers.set('Content-Security-Policy',incoming.pathname==='/api/study/attachment'?"sandbox; default-src 'none'; frame-ancestors 'none'":"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
     if (new URL(req.url).protocol==='https:') response.headers.set('Strict-Transport-Security','max-age=31536000');
     if (isApi) response.headers.set('Cache-Control','no-store');
     return response;

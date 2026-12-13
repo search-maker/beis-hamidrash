@@ -723,3 +723,112 @@ test('Practical reliability: permanent nicknames, draft conflicts, search, readi
   const a=await visitor.call(q),b=await visitor.call(q+'&offset=25');assert.equal(a.status,200);assert.equal(a.data.results.length,25);assert.equal(b.data.results.length,10);assert.equal(new Set([...a.data.results,...b.data.results].map(x=>x.id)).size,35);
  });
 });
+
+
+test('Admin two-factor setup, login, one-time recovery and password reset preserve the second factor',async t=>{
+ const {mf,db}=await instance();t.after(()=>mf.dispose());
+ const owner=client(mf,'192.0.2.151'),newBrowser=client(mf,'192.0.2.152'),other=client(mf,'192.0.2.153'),member=client(mf,'192.0.2.154');
+ const r=await owner.call('register','POST',registration('factor-owner',{adminCode:setupCode}));assert.equal(r.status,200);
+ const m=await member.call('register','POST',registration('factor-member'));assert.equal(m.status,200);
+ assert.equal((await owner.call('admin/user','POST',{id:m.data.me.id,status:'approved'})).status,200);
+ assert.equal((await member.call('security/setup','POST',{currentPassword:pass})).status,403);
+ const setup=await owner.call('security/setup','POST',{currentPassword:pass});assert.equal(setup.status,200);assert.match(setup.data.secret,/^[A-Z2-7]{32}$/);
+ const {createHmac}=await import('node:crypto');
+ const bytes=[];let value=0,bits=0;
+ for(const c of setup.data.secret){value=(value<<5)|'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(c);bits+=5;if(bits>=8){bytes.push((value>>>(bits-8))&255);bits-=8}}
+ const otpAt=step=>{const counter=Buffer.alloc(8);counter.writeBigUInt64BE(BigInt(step));const b=createHmac('sha1',Buffer.from(bytes)).update(counter).digest(),o=b.at(-1)&15;return String((b.readUInt32BE(o)&0x7fffffff)%1000000).padStart(6,'0')};
+ const step=Math.floor(Date.now()/30000),otp=otpAt(step);
+ assert.equal((await owner.call('security/enable','POST',{currentPassword:pass,otp:'abc'})).status,400);
+ assert.equal((await other.call('login','POST',{handle:'factor-owner',password:pass})).status,200);
+ const enabled=await owner.call('security/enable','POST',{currentPassword:pass,otp});assert.equal(enabled.status,200,JSON.stringify(enabled.data));assert.equal(enabled.data.me.twoFactor,true);assert.equal(enabled.data.recoveryCodes.length,10);
+ assert.equal((await other.call('me')).data.me,null);
+ const stored=await db.prepare('SELECT totp_secret,totp_recovery_codes FROM users WHERE id=?').bind(r.data.me.id).first();
+ assert(!stored.totp_secret.includes(setup.data.secret));assert(!stored.totp_recovery_codes.includes(enabled.data.recoveryCodes[0]));
+ const challenge=await newBrowser.call('login','POST',{handle:'factor-owner',password:pass});assert.equal(challenge.data.needsOtp,true);assert.equal((await newBrowser.call('me')).data.me,null);
+ assert.equal((await newBrowser.call('login','POST',{handle:'factor-owner',password:pass,otp})).status,401);
+ assert.equal((await newBrowser.call('login','POST',{handle:'factor-owner',password:pass,otp:enabled.data.recoveryCodes[0]})).status,200);
+ assert.equal((await other.call('login','POST',{handle:'factor-owner',password:pass,otp:enabled.data.recoveryCodes[0]})).status,401);
+ assert.equal((await newBrowser.call('profile','PUT',{email:'factor-owner@example.test',currentPassword:pass,password:'new-factor-password'})).status,403);
+ assert.equal((await other.call('recover','POST',{email:'factor-owner@example.test'})).status,200);
+ const token=emailToken(mailboxes.get(mf),'factor-owner@example.test','reset-password');assert(token);
+ assert.equal((await other.call('password/reset','POST',{token,password:'new-factor-password'})).status,200);
+ assert.equal((await other.call('login','POST',{handle:'factor-owner',password:'new-factor-password'})).data.needsOtp,true);
+ assert.equal((await other.call('login','POST',{handle:'factor-owner',password:'new-factor-password',otp:enabled.data.recoveryCodes[1]})).status,200);
+ const disabled=await other.call('security/disable','POST',{currentPassword:'new-factor-password',otp:enabled.data.recoveryCodes[2]});assert.equal(disabled.status,200);assert.equal(disabled.data.me.twoFactor,false);
+});
+
+
+test('Public source attachments are binary, bounded, permissioned and hidden with their source',async t=>{
+ const {mf,db}=await instance();t.after(()=>mf.dispose());
+ const owner=client(mf,'192.0.2.160'),member=client(mf,'192.0.2.161'),visitor=client(mf,'192.0.2.162');
+ const o=await owner.call('register','POST',registration('file-owner',{adminCode:setupCode})),m=await member.call('register','POST',registration('file-member'));
+ assert.equal(o.status,200);assert.equal(m.status,200);assert.equal((await owner.call('admin/user','POST',{id:m.data.me.id,status:'approved'})).status,200);
+ const tid=catalog.branches[bid].topicId;
+ const r=await member.call('study/resource','PUT',{topicId:tid,kind:'evidence',rank:999,archived:false,payload:{title:'מקור עם תצלום',category:'מקורות',source:'ספר',claim:'ראיה',branches:[bid]}});
+ assert.equal(r.status,200,JSON.stringify(r.data));const rid=r.data.id;
+ const file=Buffer.from('%PDF-1.4\n'+ ' '.repeat(300000)+'\n%%EOF\n'),path='https://example.test/api/study/attachment-upload?resourceId='+encodeURIComponent(rid)+'&rights=1&name='+encodeURIComponent('מקור.pdf');
+ const upload=(cookie,body,mime='application/pdf',origin='https://example.test')=>mf.dispatchFetch(path,{method:'POST',headers:{Origin:origin,'Content-Type':mime,Cookie:cookie,'CF-Connecting-IP':'192.0.2.163'},body});
+ assert.equal((await upload('',file)).status,401);
+ assert.equal((await upload(member.cookie,file,'application/pdf','https://other.test')).status,403);
+ assert.equal((await upload(member.cookie,Buffer.from('<html>test</html>'))).status,415);
+ const res=await upload(member.cookie,file);assert.equal(res.status,200,await res.clone().text());const fid=(await res.json()).id;
+ assert.equal((await upload(member.cookie,file)).status,409);
+ assert.equal((await db.prepare('SELECT COUNT(*) AS c FROM study_attachment_chunks WHERE attachment_id=?').bind(fid).first()).c,2);
+ const list=await visitor.call('study/attachments?resourceId='+encodeURIComponent(rid));assert.equal(list.data.items.length,1);assert.equal(list.data.items[0].filename,'מקור.pdf');assert.equal(list.data.canUpload,false);
+ const download=()=>mf.dispatchFetch('https://example.test/api/study/attachment?id='+fid);
+ const binary=await download();assert.equal(binary.status,200);assert.match(binary.headers.get('Content-Disposition'),/^attachment;/);assert.deepEqual(Buffer.from(await binary.arrayBuffer()),file);
+ assert.equal((await member.call('study/attachment-visibility','PUT',{id:fid,hidden:true,expectedUpdatedAt:list.data.items[0].updatedAt})).status,200);
+ assert.equal((await download()).status,404);assert.equal((await visitor.call('study/attachments?resourceId='+encodeURIComponent(rid))).data.items.length,0);
+ const hidden=(await owner.call('study/attachments?resourceId='+encodeURIComponent(rid))).data.items[0];
+ assert.equal((await owner.call('study/attachment-visibility','PUT',{id:fid,hidden:false,expectedUpdatedAt:hidden.updatedAt})).status,200);
+ assert.equal((await download()).status,200);
+});
+
+
+test('Branch consolidation preserves IDs, source text, references, votes and rejects conflicting authors',async t=>{
+ const {mf,db}=await instance();t.after(()=>mf.dispose());
+ const owner=client(mf,'192.0.2.170'),author=client(mf,'192.0.2.171'),visitor=client(mf,'192.0.2.172');
+ const o=await owner.call('register','POST',registration('merge-owner',{adminCode:setupCode})),m=await author.call('register','POST',registration('merge-author'));
+ assert.equal(o.status,200);assert.equal(m.status,200);assert.equal((await owner.call('admin/user','POST',{id:m.data.me.id,status:'approved'})).status,200);
+ const tid=catalog.branches[bid].topicId,tree=(await owner.call('study/tree')).data;
+ const n=tree.nodes.find(x=>x.id===bid);
+ const make=title=>owner.call('study/structure','PUT',{kind:'branch',parentId:n.parentId,rank:999,archived:false,payload:{...n.payload,title,shortTitle:title}});
+ const src=await make('ענף כפול לבדיקה'),dest=await make('ענף יעד לבדיקה');assert.equal(src.status,200);assert.equal(dest.status,200);
+ const sourceId=src.data.id,targetId=dest.data.id;
+ assert.equal((await author.call('position','PUT',position({branchId:sourceId,thesis:'עמדה בענף המקורי'}))).status,200);
+ const original=(await visitor.call('branch?id='+sourceId)).data.positions[0];
+ const evidence=await author.call('study/resource','PUT',{topicId:tid,kind:'evidence',rank:998,archived:false,payload:{title:'ראיה במיזוג',category:'מקור',source:'ספר',claim:'תוכן',branches:[sourceId]}});
+ assert.equal(evidence.status,200);const rid=evidence.data.id;
+ assert.equal((await author.call('community/vote','PUT',{resourceId:rid,verdict:'agree'})).status,200);
+ assert.equal((await author.call('study/summary','PUT',{topicId:tid,body:'תמצית עם הפניה',refs:[sourceId]})).status,200);
+ const path='study/merge-preview?sourceId='+sourceId+'&targetId='+targetId;
+ assert.equal((await author.call(path)).status,403);
+ const p=await owner.call(path);assert.equal(p.status,200);assert.equal(p.data.canMerge,true);
+ const body={sourceId,targetId,sourceUpdatedAt:p.data.source.updatedAt,targetUpdatedAt:p.data.target.updatedAt,confirm:true};
+ assert.equal((await author.call('study/merge','POST',body)).status,403);
+ assert.equal((await owner.call('study/merge','POST',body)).status,200);
+ const current=await visitor.call('branch?id='+targetId);assert.equal(current.status,200);assert.equal(current.data.positions[0].id,original.id);assert.equal(current.data.positions[0].thesis,'עמדה בענף המקורי');
+ assert.equal((await visitor.call('branch?id='+sourceId)).status,404);
+ const after=(await visitor.call('study/tree')).data;assert(after.merges.some(x=>x.sourceId===sourceId&&x.targetId===targetId));assert(!after.nodes.some(n=>n.id===sourceId));
+ assert.deepEqual(after.resources.find(r=>r.id===rid).payload.branches,[targetId]);
+ assert.equal((await visitor.call('community/proof?id='+encodeURIComponent(rid))).data.votes.length,1);
+ assert.deepEqual((await author.call('study/summaries?topicId='+tid)).data.mine.refs,[targetId]);
+ const origins=await visitor.call('study/merge-origins?branchId='+targetId);assert.equal(origins.status,200);assert.equal(origins.data.origins[0].payload.title,'ענף כפול לבדיקה');
+ assert.equal((await visitor.call('study/history?type=position&id='+original.id)).status,200);
+ const second=await make('עוד ענף כפול');assert.equal(second.status,200);
+ assert.equal((await author.call('position','PUT',position({branchId:second.data.id,thesis:'עמדה נוספת'}))).status,200);
+ const conflict=await owner.call('study/merge-preview?sourceId='+second.data.id+'&targetId='+targetId);assert.equal(conflict.status,200);assert.equal(conflict.data.canMerge,false);assert.deepEqual(conflict.data.conflicts,['merge-author']);
+});
+
+
+test('The public directory and topic-scoped pages preserve the complete catalog without shipping it in HTML',async t=>{
+ const {mf}=await instance();t.after(()=>mf.dispose());const visitor=client(mf,'192.0.2.180');
+ const directory=await visitor.call('study/directory?offset=0');assert.equal(directory.status,200);assert.equal(directory.data.topics.length,2);
+ const t1=directory.data.topics.find(x=>x.id==='bein-hashmashot');assert.equal(t1.branchesCount,118);assert.equal(t1.chaptersCount,10);
+ assert(!JSON.stringify(directory.data).includes('references'));assert.equal((await visitor.call('study/directory?all=1')).status,401);
+ const ids=[],resources=[];let offset=0;
+ for(;;){const r=await visitor.call('study/tree?topicId=bein-hashmashot&offset='+offset);assert.equal(r.status,200);assert(r.data.nodes.length<=60);assert(r.data.nodes.every(n=>n.topicId===t1.id));ids.push(...r.data.nodes.map(n=>n.id));resources.push(...r.data.resources.map(x=>x.id));if(!r.data.more)break;offset+=60}
+ assert.equal(ids.length,129);assert.equal(new Set(ids).size,129);assert.equal(new Set(resources).size,56);
+ const html=await mf.dispatchFetch('https://example.test/');assert((await html.text()).length<100000);
+ const demo=await visitor.call('study/tree?topicId=tekhelet&offset=0');assert(demo.data.nodes.some(n=>n.demo?.posts?.length));
+});

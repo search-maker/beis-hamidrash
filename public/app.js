@@ -5,6 +5,7 @@ const scopeRule="אין לפתוח או לנהל בבית המדרש שום סו
 let privateGeneration=0,privateCount=0,privateUid=null;
 const activeDrafts=new Set();
 let atAdmin=false,adminSerial=0,adminCount=null,adminCountUid=null,adminCountRequest=0;
+let mergedAliases=new Map(),directoryNodes=[],topicCache=new Map(),topicRequests=new Map(),catalogGeneration=0,navigationSerial=0,homePage=0,homeQuery='';
 let branchPage=0,branchAuthor=null,branchComments=0,branchFocus=null,progressMap=new Map(),progressTopic=null,progressRequest=0;
 let booting=true,branchLoaded=false,atHome=false,studyNodes=[],studyResources=[],personalItems=[],searchTimer=null,searchGeneration=0;
 let topic=data.topics[0], branch=null, chapter=null, me=null, online=false, ownerReady=false, live={positions:[],comments:[],editorial:null}, seq=0, target=null, replyComment=null, replyQuote='', draft='', opened=new Set(), timer;
@@ -22,8 +23,11 @@ const field=(label,k,type='text',v='',attrs='')=>`<label class="field">${esc(lab
 function wire(id,fn){const f=$(id);const draftControl=installDraft(f);f.onsubmit=async ev=>{ev.preventDefault();if(!f.reportValidity())return;const b=f.querySelector('[type=submit]'),error=f.querySelector('.formerror');b.disabled=true;if(error)error.textContent='';draftControl?.pause();try{await fn(new FormData(f));draftControl?.published()}catch(e){draftControl?.resume();if(error)error.textContent=e.message;else toast(e.message)}finally{b.disabled=false}}}
 function gate(){if(preview){modal('תצוגה מקומית בלבד','<p>הדף פתוח לעיון. הרשמה, חשבונות ותגובות משותפות מופעלים לאחר פריסת השרת ב־Cloudflare.</p>');return false}if(!online){toast('שרת הרישום אינו זמין.');return false}if(!me){auth('register');return false}if(!me.emailVerified){account();return false}if(me.status!=='approved'){modal('ממתין לאישור בעל האתר','<p>ההרשמה התקבלה. בעל האתר (העורך הראשי) יאשר את חשבונכם. עד האישור ניתן לקרוא בלבד.</p><button id="refreshApproval" class="btn">בדיקת מצב האישור</button>');$('#refreshApproval').onclick=async()=>{await refreshMe();close();render();await refresh();if(me?.status==='approved')toast('החשבון אושר; כעת ניתן לפרסם.');else account()};return false}return true}
 function label(){const a=$('#account');a.disabled=booting;a.textContent=booting?'טוען…':me?me.name+(me.status==='pending'?' · ממתין':''):'כניסה והרשמה';if(privateUid!==me?.id){privateUid=me?.id||null;privateCount=0;privateGeneration++}renderPrivateBadge();renderAdminBadge();if(me&&!booting){updatePrivateBadge();updateAdminBadge()}}
-function select(tid,bid=null,hash=true,focus=null){
- flushWritingDrafts();branchPage=0;branchAuthor=focus?.user_id||null;branchComments=0;branchFocus=focus;
+async function select(tid,bid=null,hash=true,focus=null){
+ const serial=++navigationSerial;flushWritingDrafts();
+ if(!data.topics.some(t=>t.id===tid)){showHome(hash);toast('הסוגיה אינה גלויה כעת.');return false}
+ if(!topicCache.has(tid)&&online&&!preview){$('#main').innerHTML='<section class="paper"><p class="muted">טוען את הסוגיה…</p></section>';try{await ensureTopic(tid)}catch(e){if(serial===navigationSerial){showHome(false);toast(e.message)}return false}if(serial!==navigationSerial)return false}
+const previousId=bid;bid=mergedAliases.get(bid)||bid;if(previousId&&previousId!==bid)toast('הענף מוזג; מוצג הענף המאוחד.');branchPage=0;branchAuthor=focus?.user_id||null;branchComments=0;branchFocus=focus;
  const nextTopic=data.topics.find(t=>t.id===tid);
  if(!nextTopic){showHome(hash);toast('הסוגיה אינה גלויה כעת.');return}
  atAdmin=false;adminSerial++;atHome=false;topic=nextTopic;
@@ -38,6 +42,7 @@ function select(tid,bid=null,hash=true,focus=null){
  document.body.classList.remove('navopen');render();if(hash)scrollTo(0,0);
  if(branch)refresh();else loadProgress();
  if(hash&&me&&online)api('community/save','PUT',{kind:'resume',key:topic.id,payload:{nodeId:current||topic.id}}).catch(()=>{});
+ return true;
 }
 function fromHash(){
  const [t,b]=location.hash.slice(1).split('/');
@@ -74,7 +79,7 @@ function sidebar(){
 function rail(){$('#rail').innerHTML='';}
 function timeline(){return `<div class="timelinechart"><div class="chartlabel">שיטת הגאונים — חשבון סכמטי</div><div class="bar"><span class="doubt g1">ספק</span><span class="night g2">לילה</span></div><div class="barcaption"><span>שקיעה · 0</span><span>72 דקות</span></div><div class="chartlabel">רבנו תם — שתי שקיעות</div><div class="bar"><span class="day r1">יום · 58.5</span><span class="doubt r2">ספק</span></div><div class="barcaption"><span>שקיעה ראשונה · 0</span><span>לילה · 72</span></div><p class="muted">המחשה בלבד בהנחת מיל 18 דקות ושעות שוות; אינה קביעה למעשה, ואינה כל פירושי השיטות.</p><table class="calc-table"><thead><tr><th>מיל בדקות</th><th>¾ מיל</th><th>3¼ מיל</th><th>4 מיל</th></tr></thead><tbody>${[18,22.5,24].map(x=>`<tr><td>${x}</td><td>${x*.75}</td><td>${x*3.25}</td><td>${x*4}</td></tr>`).join('')}</tbody></table></div>`}
 function sideNames(b){return b?.sides||{pro:topic.legacyDemo?'הצד המחייב':'צד א׳',con:topic.legacyDemo?'הצד השולל':'צד ב׳',other:'צד נוסף / בירור ביניים'}}
-function branchName(id){return flat(topic).find(x=>x.b.id===id)?.b.shortTitle||'ענף שאינו גלוי'}
+function branchName(id){return flat(topic).find(x=>x.b.id===(mergedAliases.get(id)||id))?.b.shortTitle||'ענף שאינו גלוי'}
 function comparison(){const c=topic.comparison;if(!c)return '';return `<section class="section paper comparison"><div class="kicker">שורש המחלוקת · עיקר הסוגיה</div><h2>מה היא שיטת רבנו תם?</h2><p>${esc(c.intro)}</p><div class="distinction"><div><b>ר״ת מול הגאונים</b><small>האם תחילת ביה״ש בשקיעה הנראית או מאוחר ממנה?</small></div><div><b>בירור ר״ת גופא</b><small>האם קובע זמן, מצב החמה או ראיית כוכבים? כיצד מודדים את תחילת הספק?</small></div></div><div class="modelgrid">${c.rows.map((r,i)=>`<article class="modelcard model-${esc(r.key)}"><div class="modelhead"><span class="modelnum">${i+1}</span><h3>${esc(r.model)}</h3></div><p>${esc(r.explain)}</p><p class="modelquestion">${esc(r.question)}</p><button class="btn outline full" data-jump="${esc(r.core)}">הגדרת השיטה ←</button><div class="evidencelinks">${r.cells.map(x=>`<button data-jump="${esc(x.id)}"><span>${esc(x.label)}</span><span aria-hidden="true">‹</span></button>`).join('')}</div></article>`).join('')}</div><p class="editor-note">${esc(c.note)}</p><h3 class="crossheading">בירורים החוצים את כל השיטות</h3><div class="crosslinks">${c.cross.map(id=>`<button class="linkbtn" data-jump="${esc(id)}">${esc(branchName(id))} ←</button>`).join('')}</div></section>`}
 function calcTable(){return `<section class="section paper"><div class="kicker">השוואה חשבונית · לא לוח הלכה</div><h2>מבחן המציאות: מה מנבאת כל דרך?</h2><p class="muted">בחרו קו רוחב ושיעור מיל. החשבון משתמש בזווית מרכז חמה של ‎−0.833° לשקיעה מישורית, ובנטיית חמה אידיאלית 0° או ±23.44°. ללא תחזית של ראיית כוכבים; היא טעונה תצפית.</p><div class="calc-controls"><label class="field">קו רוחב<select id="calcLat"><option value="31.78">ירושלים · 31.78°</option><option value="33.3">בבל (בגדאד בקירוב) · 33.3°</option><option value="40.71">ניו יורק · 40.71°</option><option value="51.5">לונדון · 51.5°</option><option value="54.69">וילנה · 54.69°</option></select></label><label class="field">שיעור מיל (דקות)<select id="calcMil"><option>18</option><option>22.5</option><option>24</option></select></label><label class="field">זווית מרכז החמה מתחת לאופק<select id="calcAngle"><option value="16.1">16.1°</option><option value="16">16°</option><option value="18">18°</option></select></label></div><div class="tablewrap"><table class="calc-table comparetable"><thead><tr><th>עונה</th><th>שוות</th><th>זמניות*</th><th>מעלות</th><th>צאה״כ הנראה</th></tr></thead><tbody id="calcBody"></tbody></table></div><p class="editor-note">כל הזמנים בדקות לאחר השקיעה, מעוגלים. *זמניות כאן: ד׳ מיל כפול יחס יום נץ–שקיעה ל־12 שעות; זו דוגמת יישום אחת בלבד. ״לא מגיע״: אין מעבר בזווית המבוקשת באותו לילה. 16.1° אינו שווה תמיד ל־72 דקות ואינו קביעה של זמן כוכבים. <a href="https://aa.usno.navy.mil/faq/RST_defs" target="_blank" rel="noopener noreferrer">הגדרות אסטרונומיות (USNO)</a>.</p></section>`}
 function wireCalc(){const lat=$('#calcLat'),mil=$('#calcMil'),ang=$('#calcAngle');if(!lat)return;const rad=x=>x*Math.PI/180, deg=x=>x*180/Math.PI, h=(phi,dec,alt)=>{const q=(Math.sin(rad(alt))-Math.sin(rad(phi))*Math.sin(rad(dec)))/(Math.cos(rad(phi))*Math.cos(rad(dec)));return q<-1||q>1?null:deg(Math.acos(q))};function update(){const phi=Number(lat.value),m=Number(mil.value),a=Number(ang.value);$('#calcBody').innerHTML=[['חורף',-23.44],['יום השוויון',0],['קיץ',23.44]].map(([label,dec])=>{const hs=h(phi,dec,-0.8333),ha=h(phi,dec,-a),fixed=4*m,seasonal=hs===null?null:fixed*(hs*8/720),angular=hs===null||ha===null?null:(ha-hs)*4;const f=x=>x===null?'לא מגיע':Math.round(x);return `<tr><th>${label}</th><td>${f(fixed)}</td><td>${f(seasonal)}</td><td>${f(angular)}</td><td class="muted">טעון תצפית</td></tr>`}).join('')}[lat,mil,ang].forEach(x=>x.onchange=update);update()}
@@ -118,8 +123,8 @@ for(const p of ps){if(!grouped.has(p.userId))grouped.set(p.userId,{userId:p.user
 for(const c of cs){if(!grouped.has(c.userId))grouped.set(c.userId,{userId:c.userId,name:name(c),position:null,replies:[],legacy:c.legacy});grouped.get(c.userId).replies.push(c)}
 const groups=[...grouped.values()];
 const panel=(s,t,sub)=>{const items=groups.filter(g=>(g.position?.side||'other')===s);return `<div class="panel ${s}"><div class="sectiontitle"><h2>${esc(t)}</h2><span class="tag">${items.filter(g=>!g.position?.hidden||g.replies.some(c=>!c.hidden)).length}</span></div><p class="mini">${esc(sub)}</p>${items.map(g=>g.position?post(g.position,g.replies):replyOnlyMessage(g)).join('')||'<div class="empty">טרם נכתבו דברים בצד זה.</div>'}<button class="btn outline full" data-side="${s}">${mine?'עריכת העמדה שלי':'הוספת עמדה'}</button></div>`};
-$('#main').innerHTML=`<section class="hero paper"><div class="breadcrumb"><button class="linkbtn" id="backMap">${esc(topic.title)} ← מפת השיטות</button> / <button class="linkbtn" id="backChapter">${esc(chapter.title)}</button> / ענף ${chapter.branches.findIndex(x=>x.id===b.id)+1}</div><div class="kicker">ענף לבירור</div><h1>${esc(b.shortTitle)}</h1><p>${esc(b.subtitle)}</p><div class="heroactions"><button class="btn" id="write">${mine?'עריכת דבריי בענף':'כתיבת דבריי בענף'}</button><button class="btn outline" id="share">קישור לענף</button><button class="btn outline" id="print">הדפסה</button><button class="btn outline" id="refresh">רענון דיון</button></div><div class="tagrow"><span class="tag ${b.status==='agreed'?'green':'amber'}">${esc(status[b.status]||'בבירור')}</span><span class="tag">${b.references?.length||0} מקורות לפתיחה</span><span class="tag">${groups.filter(g=>!g.legacy&&(g.position&&!g.position.hidden||g.replies.some(c=>!c.hidden))).length} כותבים בענף</span>${topic.legacyDemo?'<span class="tag">כולל חומר הדגמה</span>':''}</div></section><section class="section paper"><div class="sectiontitle"><h2>נקודת המחלוקת</h2>${me?.role==='admin'?'<button class="mini-btn" id="editSummary">עריכת תקציר</button>':''}</div><p class="question">${esc(b.summary)}</p>${b.arguments?.length?`<div class="twocol">${b.arguments.map(a=>`<div class="arg"><div class="kicker">${esc(a.label)} · טענת פתיחה</div><p>${esc(a.text)}</p></div>`).join('')}</div>`:''}<p class="editor-note">${esc(b.editorNote||'')}</p>${b.related?.length?`<div class="related"><b>ענפים מקבילים</b><div class="crosslinks">${b.related.map(id=>`<button class="linkbtn" data-related="${esc(id)}">${esc(branchName(id))} ←</button>`).join('')}</div></div>`:''}<div class="twocol">${box('נקודות שסומנו בידי העורך',b.agreements,'טרם סומנו נקודות לסיכום.')}${box('שאלות לבירור',b.questions,'טרם נקבעו שאלות נוספות.')}</div></section>${branchForum(b)}${b.references?.length?`<section class="section paper"><div class="sectiontitle"><h2>מראי מקומות לעיון</h2><span class="tag">${b.references.length} הפניות</span></div>${b.references.map(r=>`<div class="source"><span class="sourceicon">▤</span><div>${url(r.url)?`<a href="${esc(url(r.url))}" target="_blank" rel="noopener noreferrer">${esc(r.title)}</a>`:`<strong>${esc(r.title)}</strong>`}<small>${esc(r.kind)} · לעיון בהקשר המלא</small></div><span class="out">↗</span></div>`).join('')}<p class="editor-note">ההפניות הן נקודת פתיחה; לא כל מהדורה או ייחוס נבדקו בפנים. מקורות משניים מסומנים בנפרד.</p></section>`:''}<section class="section paper"><div class="sectiontitle"><h2>דברי המשתתפים</h2><span class="tag">הודעה אחת לכל כותב בענף</span></div>${topic.legacyDemo?'<p class="pending">העמדות המקוריות הן חומר הדגמה; עמדות חדשות נשמרות בשרת.</p>':''}${branchAuthor?'<p class="muted">עיון בדברי כותב מסוים בלבד.</p><button class="btn outline" id="allBranchAuthors">כל הכותבים</button>':''}<div class="study-buttons">${branchPage?'<button class="btn outline" id="prevAuthors">כותבים קודמים</button>':''}${live.moreAuthors?'<button class="btn outline" id="nextAuthors">כותבים נוספים</button>':''}${branchComments?'<button class="btn outline" id="prevComments">מענים קודמים</button>':''}${live.moreComments?'<button class="btn outline" id="nextComments">מענים נוספים</button>':''}</div><div class="positiongrid">${panel('pro',sideNames(b).pro,'תמיכה בטענה הראשונה')}${panel('con',sideNames(b).con,'קושיות או פירוש חלופי')}${panel('other',sideNames(b).other,'חילוק, שיטה נוספת או עמדה שטרם הוכרעה')}</div></section><section class="section paper"><div class="sectiontitle"><h2>הוספת הערה או מענה לדברי</h2></div><p class="muted">ההערות והמענים מצטרפים להודעה היחידה שלך בענף. לעדכון הערה קיימת השתמש בכפתור העריכה שבה. ${esc(identityRule)}</p><form class="compose" id="commentForm"><div id="replyLabel" class="muted" ${target||replyComment?'':'hidden'}>השבה לדברי משתתף <button type="button" class="mini-btn" id="cancelReply">ביטול השיוך</button><blockquote id="replyQuotation" class="source-quote study-text" ${replyQuote?'':'hidden'}>${esc(replyQuote)}</blockquote></div><textarea name="text" aria-label="תגובה" required maxlength="4000" placeholder="שאלה, מקור או הבהרה…">${esc(draft)}</textarea>${end('שמירת המענה בדברי')}</form></section><div class="navbottom"><button class="btn outline" id="prev" ${prev?'':'disabled'}>← ${esc(prev?.shortTitle||'תחילת הסוגיה')}</button><button class="btn outline" id="next" ${next?'':'disabled'}>${esc(next?.shortTitle||'סוף הסוגיה')} →</button></div>`;
-if($('#allBranchAuthors'))$('#allBranchAuthors').onclick=()=>{branchPage=0;branchAuthor=null;branchComments=0;branchFocus=null;refresh()};if($('#prevAuthors'))$('#prevAuthors').onclick=()=>{branchPage=Math.max(0,branchPage-30);branchComments=0;refresh()};if($('#nextAuthors'))$('#nextAuthors').onclick=()=>{branchPage+=30;branchComments=0;refresh()};if($('#prevComments'))$('#prevComments').onclick=()=>{branchComments=Math.max(0,branchComments-500);refresh()};if($('#nextComments'))$('#nextComments').onclick=()=>{branchComments+=500;refresh()};$('#backMap').onclick=()=>select(topic.id);$('#backChapter').onclick=()=>select(topic.id,chapter.id);$$('[data-related]').forEach(x=>x.onclick=()=>select(topic.id,x.dataset.related));$('#write').onclick=()=>position();$('#share').onclick=share;$('#print').onclick=()=>print();$('#refresh').onclick=()=>refresh(true);if($('#editSummary'))$('#editSummary').onclick=editorial;$('#prev').onclick=()=>prev&&select(topic.id,prev.id);$('#next').onclick=()=>next&&select(topic.id,next.id);$$('[data-side]').forEach(x=>x.onclick=()=>position(x.dataset.side));$$('[data-edit]').forEach(x=>x.onclick=()=>position());$$('[data-history]').forEach(x=>x.onclick=()=>showHistory(x.dataset.history));const showReply=()=>{const form=$('#commentForm');form.dataset.replyTarget=target||'';form.dataset.replyComment=replyComment||'';form.dataset.replyQuote=replyQuote||'';const label=$('#replyLabel');label.hidden=!(target||replyComment);$('#replyQuotation').hidden=!replyQuote;$('#replyQuotation').textContent=replyQuote;$('#commentForm').elements.text.focus()};
+$('#main').innerHTML=`<section class="hero paper"><div class="breadcrumb"><button class="linkbtn" id="backMap">${esc(topic.title)} ← מפת השיטות</button> / <button class="linkbtn" id="backChapter">${esc(chapter.title)}</button> / ענף ${chapter.branches.findIndex(x=>x.id===b.id)+1}</div><div class="kicker">ענף לבירור</div><h1>${esc(b.shortTitle)}</h1><p>${esc(b.subtitle)}</p><div class="heroactions"><button class="btn" id="write">${mine?'עריכת דבריי בענף':'כתיבת דבריי בענף'}</button><button class="btn outline" id="share">קישור לענף</button><button class="btn outline" id="print">הדפסה</button><button class="btn outline" id="refresh">רענון דיון</button></div><div class="tagrow"><span class="tag ${b.status==='agreed'?'green':'amber'}">${esc(status[b.status]||'בבירור')}</span><span class="tag">${b.references?.length||0} מקורות לפתיחה</span><span class="tag">${groups.filter(g=>!g.legacy&&(g.position&&!g.position.hidden||g.replies.some(c=>!c.hidden))).length} כותבים בענף</span>${topic.legacyDemo?'<span class="tag">כולל חומר הדגמה</span>':''}</div></section><section class="section paper"><div class="sectiontitle"><h2>נקודת המחלוקת</h2>${me?.role==='admin'?'<button class="mini-btn" id="editSummary">עריכת תקציר</button>':''}</div><p class="question">${esc(b.summary)}</p>${b.arguments?.length?`<div class="twocol">${b.arguments.map(a=>`<div class="arg"><div class="kicker">${esc(a.label)} · טענת פתיחה</div><p>${esc(a.text)}</p></div>`).join('')}</div>`:''}<p class="editor-note">${esc(b.editorNote||'')}</p>${b.related?.length?`<div class="related"><b>ענפים מקבילים</b><div class="crosslinks">${b.related.map(id=>`<button class="linkbtn" data-related="${esc(id)}">${esc(branchName(id))} ←</button>`).join('')}</div></div>`:''}<div class="twocol">${box('נקודות שסומנו בידי העורך',b.agreements,'טרם סומנו נקודות לסיכום.')}${box('שאלות לבירור',b.questions,'טרם נקבעו שאלות נוספות.')}</div></section><section id="mergeOrigins" hidden class="section paper"></section>${branchForum(b)}${b.references?.length?`<section class="section paper"><div class="sectiontitle"><h2>מראי מקומות לעיון</h2><span class="tag">${b.references.length} הפניות</span></div>${b.references.map(r=>`<div class="source"><span class="sourceicon">▤</span><div>${url(r.url)?`<a href="${esc(url(r.url))}" target="_blank" rel="noopener noreferrer">${esc(r.title)}</a>`:`<strong>${esc(r.title)}</strong>`}<small>${esc(r.kind)} · לעיון בהקשר המלא</small></div><span class="out">↗</span></div>`).join('')}<p class="editor-note">ההפניות הן נקודת פתיחה; לא כל מהדורה או ייחוס נבדקו בפנים. מקורות משניים מסומנים בנפרד.</p></section>`:''}<section class="section paper"><div class="sectiontitle"><h2>דברי המשתתפים</h2><span class="tag">הודעה אחת לכל כותב בענף</span></div>${topic.legacyDemo?'<p class="pending">העמדות המקוריות הן חומר הדגמה; עמדות חדשות נשמרות בשרת.</p>':''}${branchAuthor?'<p class="muted">עיון בדברי כותב מסוים בלבד.</p><button class="btn outline" id="allBranchAuthors">כל הכותבים</button>':''}<div class="study-buttons">${branchPage?'<button class="btn outline" id="prevAuthors">כותבים קודמים</button>':''}${live.moreAuthors?'<button class="btn outline" id="nextAuthors">כותבים נוספים</button>':''}${branchComments?'<button class="btn outline" id="prevComments">מענים קודמים</button>':''}${live.moreComments?'<button class="btn outline" id="nextComments">מענים נוספים</button>':''}</div><div class="positiongrid">${panel('pro',sideNames(b).pro,'תמיכה בטענה הראשונה')}${panel('con',sideNames(b).con,'קושיות או פירוש חלופי')}${panel('other',sideNames(b).other,'חילוק, שיטה נוספת או עמדה שטרם הוכרעה')}</div></section><section class="section paper"><div class="sectiontitle"><h2>הוספת הערה או מענה לדברי</h2></div><p class="muted">ההערות והמענים מצטרפים להודעה היחידה שלך בענף. לעדכון הערה קיימת השתמש בכפתור העריכה שבה. ${esc(identityRule)}</p><form class="compose" id="commentForm"><div id="replyLabel" class="muted" ${target||replyComment?'':'hidden'}>השבה לדברי משתתף <button type="button" class="mini-btn" id="cancelReply">ביטול השיוך</button><blockquote id="replyQuotation" class="source-quote study-text" ${replyQuote?'':'hidden'}>${esc(replyQuote)}</blockquote></div><textarea name="text" aria-label="תגובה" required maxlength="4000" placeholder="שאלה, מקור או הבהרה…">${esc(draft)}</textarea>${end('שמירת המענה בדברי')}</form></section><div class="navbottom"><button class="btn outline" id="prev" ${prev?'':'disabled'}>← ${esc(prev?.shortTitle||'תחילת הסוגיה')}</button><button class="btn outline" id="next" ${next?'':'disabled'}>${esc(next?.shortTitle||'סוף הסוגיה')} →</button></div>`;
+if(online&&!preview&&[...mergedAliases.values()].includes(b.id))loadMergeOrigins(b.id,$('#mergeOrigins'));if($('#allBranchAuthors'))$('#allBranchAuthors').onclick=()=>{branchPage=0;branchAuthor=null;branchComments=0;branchFocus=null;refresh()};if($('#prevAuthors'))$('#prevAuthors').onclick=()=>{branchPage=Math.max(0,branchPage-30);branchComments=0;refresh()};if($('#nextAuthors'))$('#nextAuthors').onclick=()=>{branchPage+=30;branchComments=0;refresh()};if($('#prevComments'))$('#prevComments').onclick=()=>{branchComments=Math.max(0,branchComments-500);refresh()};if($('#nextComments'))$('#nextComments').onclick=()=>{branchComments+=500;refresh()};$('#backMap').onclick=()=>select(topic.id);$('#backChapter').onclick=()=>select(topic.id,chapter.id);$$('[data-related]').forEach(x=>x.onclick=()=>select(topic.id,x.dataset.related));$('#write').onclick=()=>position();$('#share').onclick=share;$('#print').onclick=()=>print();$('#refresh').onclick=()=>refresh(true);if($('#editSummary'))$('#editSummary').onclick=editorial;$('#prev').onclick=()=>prev&&select(topic.id,prev.id);$('#next').onclick=()=>next&&select(topic.id,next.id);$$('[data-side]').forEach(x=>x.onclick=()=>position(x.dataset.side));$$('[data-edit]').forEach(x=>x.onclick=()=>position());$$('[data-history]').forEach(x=>x.onclick=()=>showHistory(x.dataset.history));const showReply=()=>{const form=$('#commentForm');form.dataset.replyTarget=target||'';form.dataset.replyComment=replyComment||'';form.dataset.replyQuote=replyQuote||'';const label=$('#replyLabel');label.hidden=!(target||replyComment);$('#replyQuotation').hidden=!replyQuote;$('#replyQuotation').textContent=replyQuote;$('#commentForm').elements.text.focus()};
 $$('[data-reply]').forEach(x=>x.onclick=()=>{const p=ps.find(y=>y.id===x.dataset.reply);if(p.legacy){draft='בתגובה לעמדת '+name(p)+': '+draft;$('#commentForm').elements.text.value=draft;return}target=p.id;replyComment=null;replyQuote=selectedProofQuote(x.closest('.post'),'[data-quote-body]');showReply()});
 $$('[data-reply-comment]').forEach(x=>x.onclick=()=>{const p=live.comments.find(y=>y.id===x.dataset.replyComment);if(!p)return;target=p.targetId||null;replyComment=p.id;replyQuote=selectedProofQuote(x.closest('.comment'),'[data-quote-body]');showReply()});
 $('#cancelReply').onclick=()=>{target=null;replyComment=null;replyQuote='';showReply();$('#commentForm').dispatchEvent(new Event('input',{bubbles:true}))};Object.assign($('#commentForm').dataset,{replyTarget:target||'',replyComment:replyComment||'',replyQuote:replyQuote||''});
@@ -132,7 +137,8 @@ function auth(mode='login'){
  modal(reg?(ownerReady?'הרשמה לבית המדרש':'הקמת חשבון בעל האתר'):rec?'שכחתי סיסמה':'כניסה לבית המדרש',`<p class="muted">${reg?(ownerReady?'בחרו שם כניסה וכינוי קבוע (אפשר שתי תיבות עם רווח, ללא מקף; הכינוי לא ישתנה לאחר ההרשמה) והזינו כתובת מייל לאימות ולאיפוס סיסמה. לאחר אימות המייל, מנהלי האתר יאשרו את הבקשה.':'הקמת בעל האתר מוגנת בקוד ההקמה הפרטי. יש להזין גם מייל ולאמת אותו.'):rec?'הזינו את כתובת המייל המשויכת לחשבון. נשלח אליה קישור אישי לבחירת סיסמה חדשה.':'כניסה לחשבון קיים.'}</p><form class="formgrid" id="authForm">${reg?field('כינוי לתצוגה','name','text','','required maxlength="60" autocomplete="nickname" placeholder="למשל: אוהב תורה"'):''}${reg||rec?field('כתובת מייל','email','email','','required maxlength="254" autocomplete="email"'):''}${!rec?field('שם כניסה (אפשר רווח)','handle','text','','required minlength="3" maxlength="40" autocomplete="username"')+field('סיסמה','password','password','','required minlength="'+(reg?(ownerReady?8:12):1)+'" maxlength="128" autocomplete="'+(reg?'new-password':'current-password')+'"')+(reg?`<small class="muted">לפחות ${ownerReady?8:12} תווים, ללא דרישה למספרים או סימנים מיוחדים. מומלץ לבחור ביטוי שאינו קל לניחוש.</small>`:''):''}${reg?`<label><input type="checkbox" name="accept" required> אני מסכים לכללי ההשתתפות: כבוד הדדי, שמירת פרטיות, בירור הלכתי בלבד ופרסום לאחר אישור.</label><details class="study-fold"><summary>כללי נושאי הדיון</summary><p>${esc(scopeRule)}</p><p>${esc(identityRule)}</p></details>${ownerReady?area('הערה למנהלים (רשות, אינה פומבית)','applicationNote','','maxlength="600"'):field('קוד הקמת בעל האתר','adminCode','password','','required autocomplete="off" maxlength="200"')}`:''}${end(reg?'יצירת חשבון':rec?'שליחת קישור לאיפוס':'כניסה')}</form><div class="formactions"><button class="linkbtn" id="loginAlt">כניסה</button><button class="linkbtn" id="regAlt">הרשמה</button><button class="linkbtn" id="recAlt">שכחתי סיסמה</button></div>`);
  $('#loginAlt').onclick=()=>auth('login');$('#regAlt').onclick=()=>auth('register');$('#recAlt').onclick=()=>auth('recover');
  wire('#authForm',async f=>{
-  const r=await api(mode,'POST',{name:val(f,'name'),email:val(f,'email'),handle:val(f,'handle'),password:val(f,'password'),adminCode:val(f,'adminCode'),applicationNote:val(f,'applicationNote'),accept:f.has('accept')});
+  const r=await api(mode,'POST',{name:val(f,'name'),email:val(f,'email'),handle:val(f,'handle'),password:val(f,'password'),adminCode:val(f,'adminCode'),applicationNote:val(f,'applicationNote'),accept:f.has('accept'),otp:val(f,'otp')});
+  if(r.needsOtp){const form=$('#authForm');if(!form||!$('#modal').open)return;if(!form.elements.otp){form.querySelector('[type=submit]').insertAdjacentHTML('beforebegin',field('קוד מאפליקציית אימות או קוד חירום','otp','text','','required maxlength="64" autocomplete="one-time-code" dir="ltr"'));form.elements.otp.focus()}return}
   if(rec){modal('בדקו את תיבת המייל',`<p>${esc(r.message)}</p><p class="muted">הקישור תקף לחצי שעה. בדקו גם את תיקיית דואר הזבל.</p><button class="btn" id="backLogin">חזרה לכניסה</button>`);$('#backLogin').onclick=()=>auth('login');return}
   me=r.me;if(me?.isOwner)ownerReady=true;notice('');render();refresh();
   if(reg){modal('החשבון נוצר',`<p>${r.emailSent?'נשלח אליכם קישור לאימות כתובת המייל. פתחו אותו כדי להשלים את ההרשמה.':'החשבון נוצר, אך שליחת מייל האימות לא הצליחה. אפשר לבקש שליחה חוזרת מהחשבון שלי.'}</p><p class="muted">${me.role==='admin'?'לאחר האימות תוכלו לנהל את האתר.':'לאחר אימות המייל נדרש גם אישור של אחד המנהלים לכתיבה.'}</p><button id="registrationDone" class="btn">לחשבון שלי</button>`);$('#registrationDone').onclick=account}
@@ -151,8 +157,70 @@ function emailAction(mode,token){
   modal(verify?'כתובת המייל אומתה':'הסיסמה עודכנה',`<p>${verify?'כתובת המייל אומתה בהצלחה. חשבון משתתף חדש עדיין ממתין לאישור המנהלים לכתיבה.':'אפשר להתחבר כעת עם הסיסמה החדשה. ההתחברויות הקודמות נותקו.'}</p><button class="btn" id="emailActionDone">${me?'לחשבון שלי':'כניסה לחשבון'}</button>`);$('#emailActionDone').onclick=()=>me?account():auth('login');
  });
 }
-function account(){if(!me){auth(ownerReady?'login':'register');return}modal('החשבון שלי',`<h3>${esc(me.name)}</h3><p>${me.email?'מייל: '+esc(me.email):'טרם הוגדרה כתובת מייל'}</p>${!me.emailVerified?'<p class="pending">יש להוסיף ולאמת כתובת מייל כדי לכתוב ולקבל קישורים לאיפוס סיסמה.</p>':''}<p>שם כניסה: ${esc(me.handle)} · ${me.status==='approved'?'מאושר לכתיבה':'ממתין לאישור בעל האתר'}${me.reviewedAt?' · עדכון: '+esc(fmt(me.reviewedAt)):''}</p><p class="muted">${me.role==='admin'?(me.isOwner?'אתה בעל האתר. באפשרותך לנהל תוכן ומשתמשים ולמנות מנהלים נוספים.':'אתה מנהל בפורום. באפשרותך לאשר משתמשים ולנהל תוכן. מינוי מנהלים נעשה בידי בעל האתר.'):me.status==='approved'?'החשבון מורשה לפרסם ולעדכן את עמדותיך.':'ניתן לעיין בכל הענפים; כתיבה תתאפשר לאחר אישור.'}</p><div class="formactions">${me.email&&!me.emailVerified?'<button id="resendEmail" class="btn">שליחה חוזרת של מייל אימות</button>':''}<button id="editProfile" class="btn outline">עדכון פרטים וסיסמה</button><button id="checkAccount" class="btn outline">בדיקת מצב החשבון</button>${me.status==='approved'&&me.emailVerified?'<button id="privateAccount" class="btn outline">הודעות פרטיות</button>':''}${me.role==='admin'?'<button id="adminOpen" class="btn">ניהול בית המדרש ואישור נרשמים</button>':''}<button id="logout" class="btn danger">יציאה</button></div>`);if($('#resendEmail'))$('#resendEmail').onclick=async()=>{try{await api('email/resend','POST',{});toast('מייל האימות נשלח.')}catch(e){toast(e.message)}};$('#editProfile').onclick=editProfile;if($('#privateAccount'))$('#privateAccount').onclick=()=>privateInbox();$('#checkAccount').onclick=async()=>{await refreshMe();render();refresh();account()};$('#logout').onclick=async()=>{try{await api('logout','POST',{});me=null;close();render();refresh();toast('התנתקתם.')}catch(e){toast(e.message)}};if($('#adminOpen'))$('#adminOpen').onclick=()=>{if(atAdmin){close();renderAdminPage()}else admin()}}
-function editProfile(){if(!me)return;modal('עדכון פרטי החשבון',`<form id="profileForm" class="formgrid"><p class="listbox"><b>הכינוי הקבוע: ${esc(me.name)}</b><br>לא ניתן לשנות את הכינוי שנבחר בהרשמה.</p>${field('כתובת מייל','email','email',me.email||'','required maxlength="254" autocomplete="email"')}${field('סיסמה נוכחית לאישור','currentPassword','password','','required maxlength="128" autocomplete="current-password"')}${field('סיסמה חדשה (רשות)','password','password','','minlength="'+(me.role==='admin'?12:8)+'" maxlength="128" autocomplete="new-password"')}<p class="muted">אפשר לבחור סיסמה של ${me.role==='admin'?12:8} תווים לפחות, ללא תווים מיוחדים. השאירו את שדה הסיסמה החדשה ריק כדי לעדכן רק את כתובת המייל. שינוי סיסמה ינתק התחברויות במכשירים אחרים.</p>${end('שמירת השינויים')}</form>`);const editing=$('#profileForm');wire('#profileForm',async f=>{const r=await api('profile','PUT',{email:val(f,'email'),currentPassword:val(f,'currentPassword'),password:val(f,'password')});me=r.me;render();await refresh();if($('#modal').open&&$('#profileForm')===editing)account();toast(r.emailSent===false?'פרטי החשבון עודכנו, אך שליחת המייל נכשלה. בקשו שליחה חוזרת.':r.emailSent?'פרטי החשבון עודכנו. נשלח מייל לאימות הכתובת.':'פרטי החשבון עודכנו.')})}
+function account(){if(!me){auth(ownerReady?'login':'register');return}modal('החשבון שלי',`<h3>${esc(me.name)}</h3><p>${me.email?'מייל: '+esc(me.email):'טרם הוגדרה כתובת מייל'}</p>${!me.emailVerified?'<p class="pending">יש להוסיף ולאמת כתובת מייל כדי לכתוב ולקבל קישורים לאיפוס סיסמה.</p>':''}<p>שם כניסה: ${esc(me.handle)} · ${me.status==='approved'?'מאושר לכתיבה':'ממתין לאישור בעל האתר'}${me.reviewedAt?' · עדכון: '+esc(fmt(me.reviewedAt)):''}</p><p class="muted">${me.role==='admin'?(me.isOwner?'אתה בעל האתר. באפשרותך לנהל תוכן ומשתמשים ולמנות מנהלים נוספים.':'אתה מנהל בפורום. באפשרותך לאשר משתמשים ולנהל תוכן. מינוי מנהלים נעשה בידי בעל האתר.'):me.status==='approved'?'החשבון מורשה לפרסם ולעדכן את עמדותיך.':'ניתן לעיין בכל הענפים; כתיבה תתאפשר לאחר אישור.'}</p><div class="formactions">${me.email&&!me.emailVerified?'<button id="resendEmail" class="btn">שליחה חוזרת של מייל אימות</button>':''}<button id="editProfile" class="btn outline">עדכון פרטים וסיסמה</button>${(me.role==='admin'||me.twoFactor)&&me.emailVerified?`<button id="securityOpen" class="btn outline">אימות דו־שלבי ${me.twoFactor?'(פעיל)':'(טרם הופעל)'}</button>`:''}<button id="checkAccount" class="btn outline">בדיקת מצב החשבון</button>${me.status==='approved'&&me.emailVerified?'<button id="privateAccount" class="btn outline">הודעות פרטיות</button>':''}${me.role==='admin'?'<button id="adminOpen" class="btn">ניהול בית המדרש ואישור נרשמים</button>':''}<button id="logout" class="btn danger">יציאה</button></div>`);if($('#resendEmail'))$('#resendEmail').onclick=async()=>{try{await api('email/resend','POST',{});toast('מייל האימות נשלח.')}catch(e){toast(e.message)}};$('#editProfile').onclick=editProfile;if($('#securityOpen'))$('#securityOpen').onclick=securitySettings;if($('#privateAccount'))$('#privateAccount').onclick=()=>privateInbox();$('#checkAccount').onclick=async()=>{await refreshMe();render();refresh();account()};$('#logout').onclick=async()=>{try{await api('logout','POST',{});me=null;close();render();refresh();toast('התנתקתם.')}catch(e){toast(e.message)}};if($('#adminOpen'))$('#adminOpen').onclick=()=>{if(atAdmin){close();renderAdminPage()}else admin()}}
+async function backupSettings(){
+ if(!me?.isOwner||!me.emailVerified)return;
+ try{
+  const r=await api('backup/status');
+  modal('גיבויים עצמאיים מוצפנים',`<p>הגיבוי כולל את מסד הנתונים, לרבות כתיבה, קבצים, חשבונות והודעות פרטיות. הוא מוצפן לפני העברתו לאחסון נפרד. רק מי שמחזיק במפתח הפרטי יכול לפתוח אותו.</p><p class="${r.config?'listbox':'pending'}">${r.config?'מפתח ציבורי הוגדר ב־'+esc(fmt(r.config.updated_at))+' · מזהה: '+esc(r.config.fingerprint.slice(0,16)):'טרם הוגדר מפתח. לא ניתן לפרסם גיבוי במסלול הנפרד עד להפעלתו.'}</p><div class="study-buttons"><button class="btn" id="configureBackup">${r.config?'החלפת מפתח הצפנה':'הפעלת גיבוי מוצפן'}</button><a class="btn outline" href="https://github.com/search-maker/beis-hamidrash/actions/workflows/encrypted-backup.yml" target="_blank" rel="noopener noreferrer">הפעלת גיבוי / יומן הגיבויים ב־GitHub</a></div><h3>גיבויים שנרשמו בהצלחה</h3>${r.runs.map(x=>`<div class="adminitem"><b>${esc(fmt(x.completed_at))}</b> · ${Math.max(1,Math.round(x.bytes/1024))} KB · מפתח ${esc(x.fingerprint.slice(0,16))}<p><a href="https://github.com/search-maker/beis-hamidrash/actions/runs/${encodeURIComponent(x.run_id)}/artifacts/${encodeURIComponent(x.artifact_id)}" target="_blank" rel="noopener noreferrer">הורדת הגיבוי המוצפן</a></p><small>SHA-256: ${esc(x.digest)}</small></div>`).join('')||'<p class="muted">עדיין לא נרשם גיבוי עצמאי.</p>'}<p class="muted">הגיבוי השבועי המתוזמן נשמר למשך 90 יום, בכפוף למדיניות GitHub. לשמירה ארוכה יותר הורידו את הקובץ המוצפן למקום בטוח. לשחזור נדרש המפתח הפרטי המתאים; אין אפשרות לשחזר מפתח שאבד.</p>`);
+  $('#configureBackup').onclick=()=>configureBackup(r.config?.fingerprint||null);
+ }catch(e){toast(e.message)}
+}
+async function configureBackup(previous){
+ if(previous&&!confirm('החלפת מפתח תחייב שמירה גם של המפתח הישן לגיבויים הקודמים. להמשיך?'))return;
+ modal('יצירת מפתח הצפנה פרטי','<p class="muted">נוצר מפתח מקומי במכשיר שלך בלבד…</p>');
+ try{
+  const keys=await crypto.subtle.generateKey({name:'RSA-OAEP',modulusLength:3072,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},true,['encrypt','decrypt']);
+  const publicBytes=new Uint8Array(await crypto.subtle.exportKey('spki',keys.publicKey)),privateBytes=new Uint8Array(await crypto.subtle.exportKey('pkcs8',keys.privateKey));
+  const b64=bytes=>btoa(String.fromCharCode(...bytes)),publicKey=b64(publicBytes);
+  const pem='-----BEGIN PRIVATE KEY-----\n'+b64(privateBytes).match(/.{1,64}/g).join('\n')+'\n-----END PRIVATE KEY-----\n';
+  const fingerprint=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',publicBytes)),b=>b.toString(16).padStart(2,'0')).join('');
+  if(!$('#modal').open||$('#modalTitle').textContent!=='יצירת מפתח הצפנה פרטי')return;
+  let verified=false;
+  modal('הפעלת גיבוי — שמירת המפתח אצלך',`<p class="pending">המפתח הפרטי לא יישלח לשרת. שמרו אותו במקום פרטי ובטוח, רצוי גם בעותק נוסף שאינו במחשב זה. בלעדיו אי אפשר לשחזר את הגיבויים.</p><p>מזהה המפתח: <span dir="ltr">${esc(fingerprint.slice(0,16))}</span></p><button class="btn" id="downloadBackupKey">שמירת קובץ המפתח הפרטי</button><form id="backupConfigForm" class="formgrid"><label class="field">בחרו את קובץ המפתח ששמרתם, כדי לוודא שהוא תקין<input type="file" name="keyFile" required accept=".pem"></label><small id="backupKeyState" class="muted">המפתח עדיין לא נבדק.</small>${field('סיסמה נוכחית','currentPassword','password','','required maxlength="128" autocomplete="current-password"')}${me.twoFactor?field('קוד אימות או קוד חירום','otp','text','','required maxlength="64" autocomplete="one-time-code"'):''}<label><input type="checkbox" name="confirm" required> שמרתי את המפתח הפרטי במקום בטוח.</label>${end('הפעלת הגיבויים')}</form>`);
+  $('#downloadBackupKey').onclick=()=>{const u=URL.createObjectURL(new Blob([pem],{type:'application/octet-stream'})),el=document.createElement('a');el.href=u;el.download='beis-hamidrash-backup-'+fingerprint.slice(0,16)+'.pem';document.body.append(el);el.click();el.remove();setTimeout(()=>URL.revokeObjectURL(u),5000)};
+  const form=$('#backupConfigForm'),status=$('#backupKeyState');
+  form.elements.keyFile.onchange=async()=>{
+   verified=false;status.textContent='בודק את הקובץ במכשיר שלך…';
+   try{
+    const file=form.elements.keyFile.files[0];if(!file||file.size>16000)throw Error();
+    const raw=(await file.text()).replace(/-----BEGIN PRIVATE KEY-----|-----END PRIVATE KEY-----|\s/g,'');
+    const key=await crypto.subtle.importKey('pkcs8',Uint8Array.from(atob(raw),c=>c.charCodeAt(0)),{name:'RSA-OAEP',hash:'SHA-256'},false,['decrypt']);
+    const challenge=crypto.getRandomValues(new Uint8Array(32)),cipher=await crypto.subtle.encrypt({name:'RSA-OAEP'},keys.publicKey,challenge);
+    const plain=new Uint8Array(await crypto.subtle.decrypt({name:'RSA-OAEP'},key,cipher));
+    if(!challenge.every((b,i)=>plain[i]===b))throw Error();verified=true;status.textContent='המפתח שנשמר נבדק בהצלחה.';
+   }catch{status.textContent='הקובץ אינו המפתח הפרטי המתאים.'}
+  };
+  wire('#backupConfigForm',async f=>{
+   if(!verified)throw Error('יש לבחור ולאמת תחילה את קובץ המפתח ששמרתם.');
+   await api('backup/config','PUT',{publicKey,expectedFingerprint:previous,currentPassword:val(f,'currentPassword'),otp:val(f,'otp'),confirm:f.has('confirm')});
+   toast('מפתח הגיבויים הוגדר. ניתן להפעיל גיבוי מהקישור ל־GitHub.');await backupSettings();
+  });
+ }catch(e){toast('יצירת מפתח הגיבוי נכשלה: '+e.message)}
+}
+function securityRecovery(codes){
+ modal('קודי חירום — שמרו במקום פרטי',`<p class="pending">כל קוד מאפשר כניסה אחת יחד עם הסיסמה, אם אין גישה לאפליקציית האימות. הקודים מוצגים פעם אחת בלבד. הדפיסו או העתיקו אותם ושמרו במקום פרטי; אל תשלחו אותם בדואר או בהודעות.</p><pre class="security-codes" dir="ltr">${esc(codes.join('\n'))}</pre><button class="btn" id="securityDone">שמרתי את הקודים</button>`);
+ $('#securityDone').onclick=account;
+}
+function securitySettings(){
+ if(!me||!me.emailVerified)return;
+ const passwordField=()=>field('הסיסמה הנוכחית','currentPassword','password','','required maxlength="128" autocomplete="current-password"');
+ if(!me.twoFactor){
+  modal('הגדרת אימות דו־שלבי',`<p>הגנה נוספת לחשבון הגבאי באמצעות אפליקציית אימות (TOTP). לאחר ההפעלה, בכל התחברות תידרשו להזין גם קוד בן שש ספרות. איפוס סיסמה במייל אינו מבטל את האימות.</p><form id="factorStart" class="formgrid">${passwordField()}${end('התחלת הגדרה')}</form>`);
+  wire('#factorStart',async f=>{
+   const r=await api('security/setup','POST',{currentPassword:val(f,'currentPassword')});
+   modal('חיבור אפליקציית האימות',`<p>באפליקציית אימות בחרו הוספת חשבון באמצעות מפתח ידני. בחרו קוד מבוסס זמן, 6 ספרות, כל 30 שניות. הזינו את המפתח הבא. אין לשתף אותו.</p><div class="security-codes" dir="ltr">${esc(r.secret)}</div><form id="factorEnable" class="formgrid">${passwordField()}${field('הקוד הנוכחי מהאפליקציה','otp','text','','required pattern="[0-9]{6}" maxlength="6" inputmode="numeric" autocomplete="one-time-code" dir="ltr"')}${end('הפעלה')}</form><small class="muted">ההגדרה תקפה לעשר דקות. לפני הפעלה יש לוודא שתוכלו לשמור את קודי החירום.</small>`);
+   wire('#factorEnable',async f=>{const v=await api('security/enable','POST',{currentPassword:val(f,'currentPassword'),otp:val(f,'otp')});me=v.me;label();securityRecovery(v.recoveryCodes)});
+  });return;
+ }
+ modal('אימות דו־שלבי פעיל',`<p>החשבון מוגן בקוד נוסף. אפשר לחדש קודי חירום או לבטל את האימות, רק לאחר אימות הסיסמה וקוד שטרם נוצל.</p><form id="factorManage" class="formgrid">${passwordField()}${field('קוד אימות או קוד חירום','otp','text','','required maxlength="64" autocomplete="one-time-code" dir="ltr"')}${sel('פעולה','action',{'security/recovery-codes':'הפקת קודי חירום חדשים','security/disable':'ביטול אימות דו־שלבי'},'security/recovery-codes')}${end('אישור')}</form>`);
+ wire('#factorManage',async f=>{
+  const path=val(f,'action');
+  if(!confirm(path==='security/disable'?'לבטל את ההגנה הנוספת?':'להחליף את כל קודי החירום הישנים?'))return;
+  const r=await api(path,'POST',{currentPassword:val(f,'currentPassword'),otp:val(f,'otp')});me=r.me;label();if(r.recoveryCodes)securityRecovery(r.recoveryCodes);else account();
+ });
+}
+function editProfile(){if(!me)return;modal('עדכון פרטי החשבון',`<form id="profileForm" class="formgrid"><p class="listbox"><b>הכינוי הקבוע: ${esc(me.name)}</b><br>לא ניתן לשנות את הכינוי שנבחר בהרשמה.</p>${field('כתובת מייל','email','email',me.email||'','required maxlength="254" autocomplete="email"')}${field('סיסמה נוכחית לאישור','currentPassword','password','','required maxlength="128" autocomplete="current-password"')}${me.twoFactor?field('קוד אימות או קוד חירום','otp','text','','required maxlength="64" autocomplete="one-time-code" dir="ltr"'):''}${field('סיסמה חדשה (רשות)','password','password','','minlength="'+(me.role==='admin'?12:8)+'" maxlength="128" autocomplete="new-password"')}<p class="muted">אפשר לבחור סיסמה של ${me.role==='admin'?12:8} תווים לפחות, ללא תווים מיוחדים. השאירו את שדה הסיסמה החדשה ריק כדי לעדכן רק את כתובת המייל. שינוי סיסמה ינתק התחברויות במכשירים אחרים.</p>${end('שמירת השינויים')}</form>`);const editing=$('#profileForm');wire('#profileForm',async f=>{const r=await api('profile','PUT',{email:val(f,'email'),currentPassword:val(f,'currentPassword'),password:val(f,'password'),otp:val(f,'otp')});me=r.me;render();await refresh();if($('#modal').open&&$('#profileForm')===editing)account();toast(r.emailSent===false?'פרטי החשבון עודכנו, אך שליחת המייל נכשלה. בקשו שליחה חוזרת.':r.emailSent?'פרטי החשבון עודכנו. נשלח מייל לאימות הכתובת.':'פרטי החשבון עודכנו.')})}
 function position(side='pro'){if(!gate()||!branch)return;if(!branchLoaded){toast('הדיון עדיין נטען.');return}const p=live.mine||live.positions.find(x=>x.userId===me.id),bid=branch.id;if(p?.hidden){toast('העמדה הוסתרה על ידי העורך.');return}modal(p?'עריכת דבריי בענף':'כתיבת דבריי בענף',`<p class="muted">${esc(branch.shortTitle)} · הודעה אחת לכל כותב בענף. אפשר לערוך ולהוסיף בה, והגרסה הקודמת נשמרת.</p><p class="muted">${esc(identityRule)}</p><form id="posForm" class="formgrid"><p class="muted">כאן כותבים ומעדכנים את גוף דבריכם. ראיה נפרדת ומענה ממוקד מצטרפים לעיון בענף ואינם יוצרים עמדה שנייה.</p><div class="study-buttons"><button type="button" class="btn outline" id="writeProof">הוספת ראיה נפרדת</button><button type="button" class="btn outline" id="myBranchWorks">הראיות והמענים שלי</button></div>${sel('שיוך העמדה','side',sideNames(branch),p?.side||side)}${branch.evidenceCategory?`<div class="listbox"><b>סוג הראיה: ${esc(branch.evidenceCategory)}</b><p class="muted">${esc(branch.evidenceCategory==='מציאות'?'ציינו מקום, תאריך, אזור זמן, הגדרת שקיעה, מצב השמים, שמות כוכבים, מועד הופעתם והסתייגויות. אין להציג חישוב כתצפית.':branch.evidenceCategory==='מנהג'?'ציינו קהילה, מקום, תקופה, מקור העדות, המעשה המדויק, והאם מדובר בעיקר הדין או חומרא.':'ציינו מחבר, ספר, סימן/דף/סעיף, לשון מדויקת וקישור. הבחינו בין לשון מפורשת, פירוש והסקה.')}</p></div>`:''}${area('תמצית הטענה','thesis',p?.thesis,'required maxlength="5000"')}${area('ראיות וביאור','evidence',p?.evidence,'maxlength="12000"')}${area('מענה לקושיות','rebuttal',p?.rebuttal,'maxlength="12000"')}${area('מראי מקומות — כל הפניה בשורה, אפשר לצרף קישור','sources',p?.sources?.join('\n'),'maxlength="12500"')}${sel('מצב העמדה','status',{open:'פתוחה לתגובה',partial:'נענתה חלקית',agreed:'הוסכמה',withdrawn:'נמשכה'},p?.status||'open')}${end('פרסום העמדה')}</form>`);$('#writeProof').onclick=()=>quickEvidence();$('#myBranchWorks').onclick=()=>{close();const uid=me.id;select(topic.id,bid,true,{user_id:uid});authorProfile(uid)};wire('#posForm',async f=>{await api('position','PUT',{branchId:bid,side:val(f,'side'),thesis:val(f,'thesis'),evidence:val(f,'evidence'),rebuttal:val(f,'rebuttal'),sources:lines(val(f,'sources')),status:val(f,'status'),expectedUpdatedAt:p?.updatedAt||null});close();await refresh();toast('העמדה נשמרה.')})}
 async function showHistory(id){const p=posts().find(x=>x.id===id);if(!p)return;try{const hist=p.legacy?p.history||[]:(await api('history?id='+encodeURIComponent(id))).history;modal('גרסאות קודמות',hist.length?hist.map(h=>`<div class="history"><small>${esc(fmt(h.date))}</small><p>${esc(h.note||'')}</p><b>תמצית</b><p>${esc(h.thesis)}</p>${h.evidence?`<b>ראיות</b><p>${esc(h.evidence)}</p>`:''}${h.rebuttal?`<b>מענה</b><p>${esc(h.rebuttal)}</p>`:''}${h.sources?.length?`<b>מקורות</b><p>${esc(h.sources.join('\n'))}</p>`:''}</div>`).join(''):'<p>עדיין אין גרסאות קודמות.</p>')}catch(e){toast(e.message)}}
 function proposal(){if(!gate())return;const tid=topic.id,bid=branch?.id||null;modal('הצעה לעורך',`<p class="muted">הציעו ענף חדש, תיקון מקור או טענה חסרה. ההצעה תופיע בתיבת העורך.</p><form id="proposalForm" class="formgrid">${field('כותרת','title','text','','required maxlength="150"')}${area('פירוט ההצעה ומראי מקומות','text','','required maxlength="6000"')}${end('שליחת הצעה')}</form>`);wire('#proposalForm',async f=>{await api('proposal','POST',{topicId:tid,branchId:bid,title:val(f,'title'),text:val(f,'text')});close();toast('ההצעה נשלחה לעורך.')})}
@@ -172,20 +240,20 @@ async function updateAdminBadge(){
  catch{if(request===adminCountRequest&&uid===me?.id){adminCount=null;renderAdminBadge()}}
 }
 function openAdminPage(push=true){
- close();atAdmin=true;atHome=false;branch=null;chapter=null;seq++;adminSerial++;
+ navigationSerial++;close();atAdmin=true;atHome=false;branch=null;chapter=null;seq++;adminSerial++;
  if(push&&location.hash!=='#admin')history.pushState(null,'','#admin');
  document.body.classList.remove('navopen');render();scrollTo(0,0);
 }
 function renderAdminPage(){
  $('#topics').innerHTML='';$('#sidebar').innerHTML='';$('#rail').innerHTML='';
- $('#main').innerHTML='<section class="paper admin-page"><div class="study-buttons"><button class="btn outline" id="adminHome">חזרה לבית המדרש</button><button class="btn" id="adminReports" hidden>פניות לעיון הגבאים</button></div><div class="kicker">שער הגבאים</div><h1>ניהול בית המדרש</h1><div id="adminPanel"></div></section>';
+ $('#main').innerHTML='<section class="paper admin-page"><div class="study-buttons"><button class="btn outline" id="adminHome">חזרה לבית המדרש</button><button class="btn" id="adminReports" hidden>פניות לעיון הגבאים</button><button class="btn outline" id="adminBackups" hidden>גיבויים מוצפנים</button></div><div class="kicker">שער הגבאים</div><h1>ניהול בית המדרש</h1><div id="adminPanel"></div></section>';
  $('#adminHome').onclick=()=>showHome();
  const panel=$('#adminPanel');
  if(!online){panel.innerHTML='<p class="pending">אין חיבור לשרת. רעננו את הדף כדי לנסות שוב.</p>';return}
  if(!me){panel.innerHTML='<p>הכניסה לשער הגבאים מיועדת למנהלי בית המדרש בלבד.</p><button class="btn" id="adminLogin">כניסה לחשבון המנהל</button>';$('#adminLogin').onclick=()=>auth('login');return}
  if(!canAdmin()){panel.innerHTML='<p>החשבון הנוכחי אינו חשבון מנהל. אין הרשאה לצפות בבקשות הרשמה.</p><button class="btn outline" id="adminAccount">החשבון שלי</button>';$('#adminAccount').onclick=account;return}
  if(!me.emailVerified){panel.innerHTML='<p class="pending">כדי לנהל את בית המדרש יש לאמת תחילה את כתובת המייל של חשבון המנהל.</p><button class="btn" id="adminVerify">אימות המייל שלי</button>';$('#adminVerify').onclick=account;return}
- $('#adminReports').hidden=false;$('#adminReports').onclick=()=>adminReports();
+ $('#adminReports').hidden=false;$('#adminReports').onclick=()=>adminReports();if(me.isOwner){$('#adminBackups').hidden=false;$('#adminBackups').onclick=backupSettings;}
  admin();
 }
 async function admin(filter='pending',offset=0){
@@ -219,7 +287,7 @@ async function admin(filter='pending',offset=0){
   if(find('#adminNext'))find('#adminNext').onclick=()=>admin(filter,offset+100);
   if(find('#adminContent'))find('#adminContent').onclick=()=>{
    modal('ניהול תוכן הסוגיות',`<form id="adminTopicChoice" class="formgrid">${sel('בחרו סוגיה','tid',Object.fromEntries(data.topics.map(t=>[t.id,t.title])),topic?.id)}${end('ניהול הסוגיה')}</form>`);
-   wire('#adminTopicChoice',async f=>{const tid=val(f,'tid');close();select(tid);await studyManage()});
+   wire('#adminTopicChoice',async f=>{const tid=val(f,'tid');close();if(await select(tid))await studyManage()});
   };
   root.querySelectorAll('[data-user]').forEach(b=>b.onclick=async()=>{
    const [id,status]=b.dataset.user.split(':');if(!confirm('לשנות את מצב החשבון ל־'+states[status]+'?'))return;
@@ -245,10 +313,10 @@ function focusContent(id){
  const el=$$('[data-content-id]').find(e=>e.dataset.contentId===id);
  if(el){el.classList.add('focused-content');el.scrollIntoView({block:'center',behavior:'smooth'})}
 }
-function searchResultOpen(r){
+async function searchResultOpen(r){
  $('#results').hidden=true;$('#search').value='';searchGeneration++;close();
- if(r.type==='resource'||r.type==='proof'){select(r.topic_id,r.branch_id||null);openProof(r.resource_id||r.id,0,r.type==='proof'?r.id:null)}
- else if(r.type==='summary'){select(r.topic_id);studySummaries(0,r.id)}
+ if(r.type==='resource'||r.type==='proof'){if(await select(r.topic_id,r.branch_id||null))openProof(r.resource_id||r.id,0,r.type==='proof'?r.id:null)}
+ else if(r.type==='summary'){if(await select(r.topic_id))studySummaries(0,r.id)}
  else select(r.topic_id,r.branch_id||(r.kind==='topic'?null:r.id),true,['position','comment'].includes(r.type)?r:null);
 }
 function searchRows(results){
@@ -283,7 +351,7 @@ async function advancedSearch(query){
  wire('#advancedSearchForm',async()=>run());await run();
 }
 const searchLabels={"all":"כל התוכן","node":"פרקים וענפים","resource":"ראיות ומקורות","position":"עמדות","comment":"הערות ומענים","summary":"תמציות","proof":"פלפול על ראיות"};
-$('#account').onclick=account;$('#help').onclick=guide;$('#rulesFooter').onclick=guide;$('#privacy').onclick=privacy;$('#close').onclick=close;$('#homeLink').onclick=e=>{e.preventDefault();showHome()};$('#menu').onclick=e=>{e.stopPropagation();document.body.classList.toggle('navopen')};$('#search').oninput=e=>search(e.target.value);document.addEventListener('click',e=>{if(!e.target.closest('.searchwrap'))$('#results').hidden=true;if(document.body.classList.contains('navopen')&&!e.target.closest('#sidebar,#menu'))document.body.classList.remove('navopen')});window.addEventListener('popstate',()=>{if(!booting)fromHash()});window.addEventListener('hashchange',()=>{if(booting)return;const [t,b]=location.hash.slice(1).split('/');if(t==='admin'&&!b?!atAdmin:atAdmin||((!t||t==='home')?!atHome:atHome||t!==topic.id||(b||null)!==(branch?.id||chapter?.id||null)))fromHash()});const studyOriginal=structuredClone(data.topics);
+$('#account').onclick=account;$('#help').onclick=guide;$('#rulesFooter').onclick=guide;$('#privacy').onclick=privacy;$('#close').onclick=close;$('#homeLink').onclick=e=>{e.preventDefault();showHome()};$('#menu').onclick=e=>{e.stopPropagation();document.body.classList.toggle('navopen')};$('#search').oninput=e=>search(e.target.value);document.addEventListener('click',e=>{if(!e.target.closest('.searchwrap'))$('#results').hidden=true;if(document.body.classList.contains('navopen')&&!e.target.closest('#sidebar,#menu'))document.body.classList.remove('navopen')});window.addEventListener('popstate',()=>{if(!booting)fromHash()});window.addEventListener('hashchange',()=>{if(booting)return;const [t,b]=location.hash.slice(1).split('/');if(t==='admin'&&!b?!atAdmin:atAdmin||((!t||t==='home')?!atHome:atHome||t!==topic.id||(b||null)!==(branch?.id||chapter?.id||null)))fromHash()});
 function comparisonMarkup(t,d,selected,bid='',forPrint=false,mode='all'){
  const columns=fn=>`<div class="study-compare-grid" style="--study-cols:${selected.length}">${selected.map(u=>`<div class="study-compare-col"><h4>${forPrint?esc(u.name):authorButton(u.id,u.name)}</h4>${fn(u.id)||'<p class="muted">טרם נכתבו דברים בתחום זה.</p>'}</div>`).join('')}</div>`;
  const note=p=>`<article><div class="kicker">${esc(proofKinds[p.kind]||p.kind)} · ${esc(p.resourceTitle||'ראיה')}</div>${p.quotation?`<blockquote>${esc(p.quotation)}</blockquote>`:''}<p class="study-text">${esc(p.body)}</p></article>`;
@@ -349,7 +417,7 @@ async function quickEvidence(rid=null){
  if(!gate())return;
  if(!flat(topic).length){toast('יש ליצור פרק וענף תחילה.');quickStructure(topic.chapters.length?'branch':'chapter');return}
  try{
-  const r=await api('study/tree'+(me.role==='admin'?'?all=1':''));
+  const r=await fetchTreeScope(topic.id,me.role==='admin');
   const resources=r.resources.filter(x=>x.kind==='evidence'&&x.topicId===topic.id);
   const item=rid?resources.find(x=>x.id===rid):null;
   if(rid&&!item){toast('הראיה אינה גלויה.');return}
@@ -378,7 +446,8 @@ async function openProof(rid,offset=0,focus=null){
   const mine=d.votes.find(v=>v.userId===me?.id),counts=Object.keys(verdicts).map(k=>({k,count:d.votes.filter(v=>v.verdict===k).length})),agree=counts[0].count,disagree=counts[1].count,uncertain=counts[2].count;
   const label=disagree?'יש מחלוקת מפורשת':uncertain?'טעון בירור':agree?'יש הסכמה מפורשת של '+agree+' משתתפים (לא בהכרח כולם)':'טרם נרשמה עמדה מפורשת';
   const canEdit=me&&(me.role==='admin'||r.creatorId===me.id);
-  modal('ראיה ופלפול — '+e.title,`<article class="proof-root"><div class="kicker">${esc(e.category)}${e.scholar?' · '+esc(e.scholar):''}${r.creator?' · '+authorButton(r.creatorId,r.creator):''}</div><h3>מראה מקום</h3><p class="study-text">${src(e.source)}</p>${sourceDetails(e)}${e.quotation?`<h3>לשון המקור</h3><blockquote class="source-quote study-text" data-quote-root>${esc(e.quotation)}</blockquote>`:''}<h3>ביאור הראיה</h3><p class="study-text" data-quote-root>${esc(e.claim)}</p>${e.reply?`<h3>דחייה / הסתייגות</h3><p class="study-text" data-quote-root>${esc(e.reply)}</p>`:''}<p class="muted">${esc(e.state||'')}</p><div class="study-buttons">${studyButton('proofRespond','השבה על הראיה')}${privateLink(r.creatorId)}${studyButton('proofQuestion','בקשת בירור מכותב')}${studyButton('proofBookmark','שמירה בסימניות')}${canEdit?studyButton('proofEdit','עריכת הראיה'):''}${studyButton('proofHistory','היסטוריית הראיה')}</div></article><section class="proof-verdict"><h3>מצב הבירור</h3><p>${esc(label)}${d.votesLimited?' · מוצגת רשימה חלקית':''}</p><div class="study-buttons">${counts.map(({k,count})=>`<button class="btn outline ${mine?.verdict===k?'chosen-verdict':''}" data-verdict="${k}">${verdicts[k]} (${count})</button>`).join('')}${mine?'<button class="mini-btn" id="clearVerdict">ביטול עמדתי</button>':''}</div><details><summary>מי הביע עמדה?</summary>${d.votes.map(v=>`<p>${authorButton(v.userId,v.name)} — ${verdicts[v.verdict]}</p>`).join('')||'<p>אין עדיין עמדות.</p>'}</details><small class="muted">העמדה מתייחסת לנוסח הנוכחי של הראיה בלבד; אין היא פסק הלכה או הסכמה של כלל הלומדים.</small></section><h3>הפלפול על ראיה זו</h3><div id="proofThread">${d.replies.map(p=>proofReplyCard(p,d.replies)).join('')||'<p class="empty">טרם נכתבו השגות או תשובות.</p>'}</div><div class="study-buttons">${offset?studyButton('proofPrevious','תגובות קודמות'):''}${d.more?studyButton('proofNext','תגובות נוספות'):''}</div>`);
+  modal('ראיה ופלפול — '+e.title,`<article class="proof-root"><div class="kicker">${esc(e.category)}${e.scholar?' · '+esc(e.scholar):''}${r.creator?' · '+authorButton(r.creatorId,r.creator):''}</div><h3>מראה מקום</h3><p class="study-text">${src(e.source)}</p>${sourceDetails(e)}${e.quotation?`<h3>לשון המקור</h3><blockquote class="source-quote study-text" data-quote-root>${esc(e.quotation)}</blockquote>`:''}<h3>ביאור הראיה</h3><p class="study-text" data-quote-root>${esc(e.claim)}</p>${e.reply?`<h3>דחייה / הסתייגות</h3><p class="study-text" data-quote-root>${esc(e.reply)}</p>`:''}<p class="muted">${esc(e.state||'')}</p><div class="study-buttons">${studyButton('proofRespond','השבה על הראיה')}${privateLink(r.creatorId)}${studyButton('proofQuestion','בקשת בירור מכותב')}${studyButton('proofBookmark','שמירה בסימניות')}${canEdit?studyButton('proofEdit','עריכת הראיה'):''}${studyButton('proofHistory','היסטוריית הראיה')}</div></article><section id="proofAttachments" class="proof-attachments"><h3>קבצים ותצלומי מקורות</h3><p class="muted">טוען קבצים…</p></section><section class="proof-verdict"><h3>מצב הבירור</h3><p>${esc(label)}${d.votesLimited?' · מוצגת רשימה חלקית':''}</p><div class="study-buttons">${counts.map(({k,count})=>`<button class="btn outline ${mine?.verdict===k?'chosen-verdict':''}" data-verdict="${k}">${verdicts[k]} (${count})</button>`).join('')}${mine?'<button class="mini-btn" id="clearVerdict">ביטול עמדתי</button>':''}</div><details><summary>מי הביע עמדה?</summary>${d.votes.map(v=>`<p>${authorButton(v.userId,v.name)} — ${verdicts[v.verdict]}</p>`).join('')||'<p>אין עדיין עמדות.</p>'}</details><small class="muted">העמדה מתייחסת לנוסח הנוכחי של הראיה בלבד; אין היא פסק הלכה או הסכמה של כלל הלומדים.</small></section><h3>הפלפול על ראיה זו</h3><div id="proofThread">${d.replies.map(p=>proofReplyCard(p,d.replies)).join('')||'<p class="empty">טרם נכתבו השגות או תשובות.</p>'}</div><div class="study-buttons">${offset?studyButton('proofPrevious','תגובות קודמות'):''}${d.more?studyButton('proofNext','תגובות נוספות'):''}</div>`);
+  loadAttachments(rid,$('#proofAttachments'));
   $('#proofRespond').onclick=()=>proofReplyForm(r,null,'objection',selectedProofQuote($('#modalBody'),'[data-quote-root]'));
   $('#proofQuestion').onclick=()=>proofReplyForm(r,null,'question',selectedProofQuote($('#modalBody'),'[data-quote-root]'));
   $('#proofBookmark').onclick=()=>saveBookmark('resource',rid);
@@ -391,6 +460,29 @@ async function openProof(rid,offset=0,focus=null){
   $$('[data-proof-hide]').forEach(b=>b.onclick=async()=>{const p=d.replies.find(x=>x.id===b.dataset.proofHide);if(!confirm(p.hidden?'להשיב את התגובה?':'להסיר תגובה זו והתגובות לה מהציבור?'))return;try{await api('community/edit-reply','PUT',{id:p.id,hidden:!p.hidden,expectedUpdatedAt:p.updatedAt});openProof(rid,offset)}catch(err){toast(err.message)}});
   if(focus)focusContent(focus);if($('#proofPrevious'))$('#proofPrevious').onclick=()=>openProof(rid,Math.max(0,offset-100));if($('#proofNext'))$('#proofNext').onclick=()=>openProof(rid,offset+100);
  }catch(err){toast(err.message)}
+}
+async function loadAttachments(rid,root){
+ if(!root)return;
+ try{
+  const r=await api('study/attachments?resourceId='+encodeURIComponent(rid));if(!root.isConnected)return;
+  root.innerHTML=`<h3>קבצים ותצלומי מקורות</h3><div class="attachment-grid">${r.items.map(f=>{const url='/api/study/attachment?id='+encodeURIComponent(f.id);return `<article class="attachment-card ${f.hidden?'hiddenpost':''}">${f.mime.startsWith('image/')&&!f.hidden?`<a href="${url}&download=1" target="_blank" rel="noopener"><img loading="lazy" src="${url}" alt="${esc(f.filename)}"></a>`:''}<b>${esc(f.filename)}</b><small>${Math.max(1,Math.round(f.bytes/1024))} KB · ${esc(f.uploader)}${f.hidden?' · מוסתר':''}</small><div class="study-buttons"><a class="btn outline" href="${url}&download=1" download>הורדת הקובץ</a>${me&&(me.role==='admin'||me.id===f.uploaderId)?`<button class="mini-btn" data-file-visibility="${esc(f.id)}">${f.hidden?'השבה לפרסום':'הסתרה'}</button>`:''}</div></article>`}).join('')||'<p class="muted">טרם צורפו קבצים לראיה.</p>'}</div>${r.canUpload?'<button id="attachSource" class="btn outline">＋ צירוף PDF או תמונה</button>':''}<p class="muted">קובצי PDF נפתחים להורדה בלבד. הקבצים מועלים בידי המשתתפים ולא עוברים בדיקת תוכן או סריקת נוזקות.</p>`;
+  if(root.querySelector('#attachSource'))root.querySelector('#attachSource').onclick=()=>uploadAttachment(rid);
+  root.querySelectorAll('[data-file-visibility]').forEach(b=>b.onclick=async()=>{const f=r.items.find(x=>x.id===b.dataset.fileVisibility);if(!f||!confirm(f.hidden?'להחזיר את הקובץ לפרסום?':'להסתיר את הקובץ מן הציבור?'))return;try{await api('study/attachment-visibility','PUT',{id:f.id,hidden:!f.hidden,expectedUpdatedAt:f.updatedAt});await loadAttachments(rid,root)}catch(e){toast(e.message)}});
+ }catch(e){if(root.isConnected)root.textContent=e.message}
+}
+function uploadAttachment(rid){
+ if(!gate())return;
+ modal('צירוף מקור לראיה',`<form id="attachmentForm" class="formgrid"><label class="field">בחרו PDF, JPEG, PNG או WebP (עד 5 MB)<input name="file" type="file" required accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp"></label><label><input type="checkbox" name="rights" required> יש לי רשות לפרסם את הקובץ ואין בו פרטים פרטיים של אחרים.</label><p class="muted">הקובץ יוצג לציבור. אין להעלות ספרים מוגנים ללא רשות או קבצים שיש בהם מידע פרטי. אפשר להסתיר את הקובץ לאחר הפרסום.</p>${end('העלאת הקובץ')}</form><button id="backToProof" class="btn outline">חזרה לראיה</button>`);
+ $('#backToProof').onclick=()=>openProof(rid);
+ wire('#attachmentForm',async f=>{
+  const file=f.get('file');if(!(file instanceof File)||!file.size||file.size>5*1024*1024)throw Error('יש לבחור קובץ בגודל עד 5 MB.');
+  const mime=file.type||({pdf:'application/pdf',jpg:'image/jpeg',jpeg:'image/jpeg',png:'image/png',webp:'image/webp'}[file.name.split('.').at(-1).toLowerCase()]);
+  if(!mime)throw Error('סוג קובץ לא נתמך.');
+  const p=new URLSearchParams({resourceId:rid,name:file.name,rights:f.has('rights')?'1':'0'});
+  const response=await fetch('/api/study/attachment-upload?'+p,{method:'POST',credentials:'same-origin',headers:{'Content-Type':mime},body:file});
+  const r=await response.json();if(!response.ok)throw Error(r.error||'העלאת הקובץ נכשלה.');
+  toast('הקובץ צורף לראיה.');await openProof(rid);
+ });
 }
 function proofReplyCard(p,rows){
  const parent=rows.find(x=>x.id===p.parentId);
@@ -438,14 +530,14 @@ async function personalStudy(offset=0){
   const unsaved=[...activeDrafts].filter(d=>d.uid===me.id&&d.dirty());
   const tracked=data.topics.filter(t=>w.watches.some(x=>x.topicId===t.id&&x.level>0)||studyNodes.find(n=>n.id===t.id)?.creatorId===me.id);
   const saved=p.items.filter(x=>x.kind==='bookmark'),resumes=p.items.filter(x=>x.kind==='resume'),drafts=p.items.filter(x=>x.kind==='draft');
-  const title=x=>x.kind==='draft'?x.payload.title||'טיוטה':x.payload.type==='resource'?studyResources.find(r=>r.id===x.payload.id)?.payload.title||'ראיה שאינה גלויה':studyNodes.find(n=>n.id===(x.payload.nodeId||x.payload.id))?.payload.title||'פריט שאינו גלוי';
+  const title=x=>x.kind==='draft'?x.payload.title||'טיוטה':x.payload.type==='resource'?studyResources.find(r=>r.id===x.payload.id)?.payload.title||data.topics.find(t=>t.id===x.payload.topicId)?.title+' — ראיה שמורה':studyNodes.find(n=>n.id===(x.payload.nodeId||x.payload.id))?.payload.title||(data.topics.find(t=>t.id===x.payload.topicId)?.title||'סוגיה')+' — מקום שמור';
   const rows=items=>items.map((x,i)=>`<div class="study-event"><div><b>${esc(title(x))}</b><small>${esc(fmt(x.updatedAt))}</small></div><div class="study-buttons"><button class="mini-btn" data-personal-open="${esc(x.kind+':'+x.key)}">${x.kind==='draft'?'פתיחת הטיוטה':'המשך עיון'}</button><button class="mini-btn" data-personal-remove="${esc(x.kind+':'+x.key)}">הסרה</button></div></div>`).join('')||'<p class="muted">אין פריטים שמורים.</p>';
   modal('הסוגיות שלי',`${unsaved.length?`<section class="pending"><h3>כתיבה שטרם נשמרה</h3>${unsaved.map((d,i)=>`<div class="study-buttons"><b>${esc(d.title)}</b><button class="mini-btn" data-recover-writing="${i}">הצגת הטקסט</button></div>`).join('')}<p>הטקסטים הללו נמצאים בזיכרון הדף בלבד. שמרו אותם לפני סגירת הלשונית.</p></section>`:''}<section><h3>הסוגיות שאני עוקב אחריהן או ייסדתי</h3>${tracked.map(t=>`<button class="btn outline" data-personal-topic="${esc(t.id)}">${esc(t.title)}</button>`).join(' ')||'<p class="muted">טרם התחלתם לעקוב אחר סוגיות.</p>'}</section><section><h3>המשך מהמקום שבו הפסקתי</h3>${rows(resumes)}</section><section><h3>סימניות</h3>${rows(saved)}</section><section><h3>טיוטות פרטיות</h3>${rows(drafts)}<p class="muted">הטיוטות זמינות בחשבון זה בלבד. אפשר לטעון אותן מהטופס שבו נכתבו.</p></section><div class="study-buttons">${offset?studyButton('personalPrev','פריטים קודמים'):''}${p.more?studyButton('personalNext','פריטים נוספים'):''}</div>`);if($('#personalPrev'))$('#personalPrev').onclick=()=>personalStudy(Math.max(0,offset-200));if($('#personalNext'))$('#personalNext').onclick=()=>personalStudy(offset+200);
   $$('[data-recover-writing]').forEach(b=>b.onclick=()=>{const d=unsaved[Number(b.dataset.recoverWriting)];if(!d||d.uid!==me?.id)return;modal('כתיבה שטרם נשמרה',`<p>אפשר להעתיק את הטקסט לפני סגירת הדף.</p>${area(d.title,'unsavedText',Object.entries(d.fields()).map(([k,v])=>k+': '+(Array.isArray(v)?v.join('\n'):v)).join('\n\n'),'readonly rows="12"')}<button class="btn outline" id="retryWriting">ניסיון שמירה חוזר</button>`);$('#retryWriting').onclick=()=>d.save(true)});
   $$('[data-personal-topic]').forEach(b=>b.onclick=()=>{close();select(b.dataset.personalTopic)});
-  $$('[data-personal-open]').forEach(b=>b.onclick=()=>{const x=p.items.find(y=>y.kind+':'+y.key===b.dataset.personalOpen);if(!x)return;if(x.kind==='draft'){modal('טיוטה פרטית',`<h3>${esc(title(x))}</h3>${Object.entries(x.payload.fields).map(([k,v])=>`<div><small>${esc(k)}</small><p class="study-text">${esc(Array.isArray(v)?v.join('\n'):v)}</p></div>`).join('')}<p>אפשר לחזור לטופס המקורי וללחוץ ״טעינת טיוטה״.</p><button class="btn outline" id="backPersonalDraft">חזרה לסוגיות שלי</button>`);$('#backPersonalDraft').onclick=personalStudy;return}
+  $$('[data-personal-open]').forEach(b=>b.onclick=async()=>{const x=p.items.find(y=>y.kind+':'+y.key===b.dataset.personalOpen);if(!x)return;if(x.kind==='draft'){modal('טיוטה פרטית',`<h3>${esc(title(x))}</h3>${Object.entries(x.payload.fields).map(([k,v])=>`<div><small>${esc(k)}</small><p class="study-text">${esc(Array.isArray(v)?v.join('\n'):v)}</p></div>`).join('')}<p>אפשר לחזור לטופס המקורי וללחוץ ״טעינת טיוטה״.</p><button class="btn outline" id="backPersonalDraft">חזרה לסוגיות שלי</button>`);$('#backPersonalDraft').onclick=personalStudy;return}
    const tid=x.payload.topicId;if(!data.topics.some(t=>t.id===tid)){toast('הסוגיה אינה גלויה כעת.');return}
-   close();if(x.payload.type==='resource'){select(tid);openProof(x.payload.id)}else select(tid,x.payload.nodeId||x.payload.id);
+   close();if(x.payload.type==='resource'){if(await select(tid))openProof(x.payload.id)}else select(tid,x.payload.nodeId||x.payload.id);
   });
   $$('[data-personal-remove]').forEach(b=>b.onclick=async()=>{const x=p.items.find(y=>y.kind+':'+y.key===b.dataset.personalRemove);if(!x||!confirm('להסיר את הפריט השמור?'))return;try{await api('community/save','PUT',{kind:x.kind,key:x.key,remove:true});personalStudy()}catch(e){toast(e.message)}});
  }catch(e){toast(e.message)}
@@ -495,13 +587,15 @@ function installDraft(form){
 }
 const proofKinds={"support":"חיזוק הראיה","objection":"דחייה / קושיה","answer":"יישוב / תשובה","question":"בקשת בירור","clarification":"הבהרה"},verdicts={"agree":"מסכים","disagree":"חולק","uncertain":"טעון בירור"};
 function showHome(hash=true){
- flushWritingDrafts();
+ navigationSerial++;flushWritingDrafts();
  atAdmin=false;adminSerial++;atHome=true;topic=data.topics[0];branch=null;chapter=null;seq++;live={positions:[],comments:[],editorial:null};opened.clear();
  if(hash)history.pushState(null,'','#home');render();if(hash)scrollTo(0,0);
 }
 function renderHome(){
+ const matching=data.topics.filter(t=>!homeQuery||norm(t.title+' '+t.intro).includes(norm(homeQuery))),maxPage=Math.max(0,Math.ceil(matching.length/24)-1);homePage=Math.min(homePage,maxPage);const visible=matching.slice(homePage*24,homePage*24+24);
  $('#topics').innerHTML='';$('#sidebar').innerHTML='';$('#rail').innerHTML='';
- $('#main').innerHTML=`<section class="paper home-intro"><div class="kicker">בית מדרש של לומדים</div><h1>בית המדרש הערוך</h1><p>מקום לבירור סוגיות בהלכה כסדרן — לשון המקורות, ראיות, דחיות ותמציות השיטות.</p><div class="study-buttons"><button class="btn" id="newTopic">＋ פתיחת סוגיה חדשה</button><button class="btn outline" id="latestAll">מה נתחדש</button>${me?'<button class="btn outline" id="homePersonal">הסוגיות שלי</button><button class="btn outline" id="studyInbox">התראות</button>':'<button class="btn outline" id="homeJoin">הרשמה להשתתפות</button>'}</div></section><section class="home-directory"><div class="sectiontitle"><h2>בחרו סוגיה לעיון</h2><span class="muted">${data.topics.length} סוגיות</span></div><div class="home-grid">${data.topics.map(t=>{const n=studyNodes.find(x=>x.id===t.id);return `<button class="paper home-topic" data-home-topic="${esc(t.id)}"><span class="kicker">${esc(n?.creator?'מייסד: '+n.creator:'סוגיה פתוחה')}</span><h3>${esc(t.title)}</h3><p>${esc((t.intro||'').slice(0,200))}${(t.intro||'').length>200?'…':''}</p><span class="muted">${t.chapters.length} פרקים · ${flat(t).length} ענפים</span><b class="home-link">לפתיחת הסוגיה ←</b></button>`}).join('')}</div></section>`;
+ $('#main').innerHTML=`<section class="paper home-intro"><div class="kicker">בית מדרש של לומדים</div><h1>בית המדרש הערוך</h1><p>מקום לבירור סוגיות בהלכה כסדרן — לשון המקורות, ראיות, דחיות ותמציות השיטות.</p><div class="study-buttons"><button class="btn" id="newTopic">＋ פתיחת סוגיה חדשה</button><button class="btn outline" id="latestAll">מה נתחדש</button>${me?'<button class="btn outline" id="homePersonal">הסוגיות שלי</button><button class="btn outline" id="studyInbox">התראות</button>':'<button class="btn outline" id="homeJoin">הרשמה להשתתפות</button>'}</div></section><section class="home-directory"><div class="sectiontitle"><h2>בחרו סוגיה לעיון</h2><span class="muted">${data.topics.length} סוגיות</span></div><label class="field">סינון סוגיות<input id="homeFilter" type="search" value="${esc(homeQuery)}" placeholder="שם הסוגיה או נושא הבירור"></label><div class="home-grid">${visible.map(t=>{const n=studyNodes.find(x=>x.id===t.id);return `<button class="paper home-topic" data-home-topic="${esc(t.id)}"><span class="kicker">${esc(n?.creator?'מייסד: '+n.creator:'סוגיה פתוחה')}</span><h3>${esc(t.title)}</h3><p>${esc((t.intro||'').slice(0,200))}${(t.intro||'').length>200?'…':''}</p><span class="muted">${t.chaptersCount??t.chapters.length} פרקים · ${t.branchesCount??flat(t).length} ענפים</span><b class="home-link">לפתיחת הסוגיה ←</b></button>`}).join('')||'<p class="muted">אין סוגיות מתאימות.</p>'}</div><div class="study-buttons">${homePage?studyButton('homePrevious','סוגיות קודמות'):''}${homePage<maxPage?studyButton('homeNext','סוגיות נוספות'):''}</div></section>`;
+ $('#homeFilter').oninput=e=>{const q=e.target.value;homeQuery=q;homePage=0;renderHome();const input=$('#homeFilter');input.focus();input.setSelectionRange(q.length,q.length)};if($('#homePrevious'))$('#homePrevious').onclick=()=>{homePage--;renderHome()};if($('#homeNext'))$('#homeNext').onclick=()=>{homePage++;renderHome()};
  $('#newTopic').onclick=()=>quickStructure('topic');$('#latestAll').onclick=latestStudy;
  $$('[data-home-topic]').forEach(b=>b.onclick=()=>select(b.dataset.homeTopic));
  if($('#homeJoin'))$('#homeJoin').onclick=()=>auth('register');
@@ -519,7 +613,7 @@ function canArrange(tid){return !!(me?.status==='approved'&&me.emailVerified&&(m
 async function quickStructure(kind,nid=null){
  if(!gate())return;
  try{
-  const r=await api('study/tree'+(me.role==='admin'?'?all=1':''));
+  const r=kind==='topic'&&!nid?{nodes:me.role==='admin'?await fetchDirectory(true):directoryNodes}:await fetchTreeScope(topic.id,me.role==='admin');
   const n=nid?r.nodes.find(x=>x.id===nid):null;
   if(nid&&!n){toast('הפריט אינו זמין.');return}
   editStudyNode(r.nodes,n,n?.kind||kind);
@@ -536,7 +630,7 @@ function readStudyRows(container,required){
 async function arrangeStudy(parentId){
  if(!gate())return;
  try{
-  const r=await api('study/tree'),rows=r.nodes.filter(x=>x.parentId===parentId).sort((a,b)=>a.rank-b.rank||a.id.localeCompare(b.id));
+  const r=await fetchTreeScope(topic.id),rows=r.nodes.filter(x=>x.parentId===parentId).sort((a,b)=>a.rank-b.rank||a.id.localeCompare(b.id));
   if(rows.length<2){toast('נדרשים לפחות שני פריטים לשינוי הסדר.');return}
   const order=[...rows];let dragging=null;
   modal('סדר הלימוד',`<p>אפשר לגרור פריט למקום אחר, או להשתמש בחצים. השינוי אינו מוחק דבר.</p><div id="studyOrder"></div><button class="btn" id="saveStudyOrder">שמירת הסדר</button>`);
@@ -548,21 +642,63 @@ async function arrangeStudy(parentId){
   $('#saveStudyOrder').onclick=async()=>{try{await api('community/reorder','PUT',{parentId,items:order.map(n=>({id:n.id,updatedAt:n.updatedAt}))});close();const tid=topic.id,bid=branch?.id||chapter?.id;await loadStudyTree();select(tid,bid);toast('סדר הלימוד נשמר.')}catch(e){toast(e.message)}};
  }catch(e){toast(e.message)}
 }
+async function fetchDirectory(full=false){
+ const all=[];let offset=0;
+ for(;;){const r=await api('study/directory?offset='+offset+(full?'&all=1':''));all.push(...r.topics);if(!r.more)return all;offset+=100}
+}
+async function fetchTreeScope(tid,full=false){
+ for(let attempt=0;attempt<2;attempt++){
+  const result={nodes:[],resources:[],merges:[]};let offset=0,revision=null;
+  for(;;){
+   const page=await api('study/tree?topicId='+encodeURIComponent(tid)+'&offset='+offset+(full?'&all=1':''));
+   if(offset&&page.revision!==revision)break;
+   revision=page.revision;result.nodes.push(...page.nodes);result.resources.push(...page.resources);result.merges.push(...(page.merges||[]));
+   if(!page.more)return result;
+   offset+=60;
+  }
+ }
+ throw Error('מבנה הסוגיה השתנה בעת הטעינה. נסו שוב.');
+}
+function rebuildCatalog(){
+ const entries=[...topicCache.values()],nodes=entries.flatMap(x=>x.nodes),resources=entries.flatMap(x=>x.resources);
+ studyNodes=[...directoryNodes.filter(n=>!nodes.some(x=>x.id===n.id)),...nodes];studyResources=resources;
+ mergedAliases=new Map(entries.flatMap(x=>x.merges||[]).map(m=>[m.sourceId,m.targetId]));
+ data.topics=directoryNodes.map(d=>{
+  const loaded=topicCache.get(d.id),base={...d.payload,id:d.id,chapters:[],chaptersCount:d.chaptersCount,branchesCount:d.branchesCount,hasDemo:d.hasDemo,legacyDemo:false};
+  if(!loaded)return base;
+  const t=loaded.nodes.find(n=>n.id===d.id);if(!t)return base;
+  const byParent=(id,kind)=>loaded.nodes.filter(n=>n.kind===kind&&n.parentId===id).sort((a,b)=>a.rank-b.rank||a.id.localeCompare(b.id));
+  return {...base,...t.payload,legacyDemo:d.hasDemo&&!t.payload.hideDemo,evidence:loaded.resources.filter(v=>v.kind==='evidence').map(v=>v.payload),comparison:loaded.resources.find(v=>v.kind==='comparison')?.payload||null,
+   chapters:byParent(t.id,'chapter').map(c=>({...c.payload,id:c.id,branches:byParent(c.id,'branch').map(b=>({...b.payload,id:b.id,posts:b.demo?.posts||[],comments:b.demo?.comments||[]}))}))};
+ });
+}
+async function ensureTopic(tid){
+ if(topicCache.has(tid)){const entry=topicCache.get(tid);topicCache.delete(tid);topicCache.set(tid,entry);return data.topics.find(t=>t.id===tid)}
+ if(!directoryNodes.some(n=>n.id===tid))throw Error('הסוגיה אינה גלויה כעת.');
+ if(topicRequests.has(tid))return topicRequests.get(tid);
+ const generation=catalogGeneration;
+ const request=(async()=>{
+  const result=await fetchTreeScope(tid);
+  if(generation!==catalogGeneration)throw Error('מבנה הסוגיות עודכן. נסו שוב.');
+  topicCache.set(tid,result);
+  // Keep at most five recently opened full topics, and never evict the current one.
+  while(topicCache.size>5){const key=[...topicCache.keys()].find(x=>x!==tid&&x!==topic?.id);if(!key)break;topicCache.delete(key)}
+  rebuildCatalog();return data.topics.find(t=>t.id===tid);
+ })();
+ topicRequests.set(tid,request);
+ try{return await request}finally{if(topicRequests.get(tid)===request)topicRequests.delete(tid)}
+}
 async function loadStudyTree(){
- if(preview||!online)return;
- try {
-  const r=await api('study/tree'), nodes=r.nodes,resources=r.resources||[];studyNodes=nodes;studyResources=resources;
-  const baseline=studyOriginal;
-  const byParent=(id,kind)=>nodes.filter(n=>n.kind===kind&&n.parentId===id).sort((a,b)=>a.rank-b.rank||a.id.localeCompare(b.id));
-  const oldBranches=new Map(baseline.flatMap(t=>flat(t).map(x=>[x.b.id,x.b])));
-  const oldTopics=new Map(baseline.map(t=>[t.id,t]));
-  const next=nodes.filter(n=>n.kind==='topic').sort((a,b)=>a.rank-b.rank||a.id.localeCompare(b.id)).map(t=>({...oldTopics.get(t.id),...t.payload,id:t.id,evidence:resources.filter(v=>v.topicId===t.id&&v.kind==='evidence').map(v=>v.payload),comparison:resources.find(v=>v.topicId===t.id&&v.kind==='comparison')?.payload||null,
-   chapters:byParent(t.id,'chapter').map(c=>({...c.payload,id:c.id,branches:byParent(c.id,'branch').map(b=>({...oldBranches.get(b.id),...b.payload,id:b.id,posts:t.payload.hideDemo?[]:oldBranches.get(b.id)?.posts||[],comments:t.payload.hideDemo?[]:oldBranches.get(b.id)?.comments||[]}))})),
-   }));
-  if(next.length)data.topics=next;
- } catch(e){toast('טעינת מבנה הסוגיות נכשלה: '+e.message)}
+ if(preview||!online){notice('אין חיבור לשרת. תוכן בית המדרש זמין באתר המחובר לשרת.');return}
+ const tid=!booting&&!atHome&&!atAdmin?topic?.id:null,gen=++catalogGeneration;
+ try{
+  const directory=await fetchDirectory();if(gen!==catalogGeneration)return;
+  directoryNodes=directory;topicCache.clear();topicRequests.clear();rebuildCatalog();
+  if(tid&&directory.some(n=>n.id===tid))await ensureTopic(tid);
+ }catch(e){notice('טעינת מבנה הסוגיות נכשלה: '+e.message);toast('טעינת מבנה הסוגיות נכשלה: '+e.message)}
 }
 function studyNodeTitle(nid){
+ nid=mergedAliases.get(nid)||nid;
  if(nid===topic.id)return topic.title;
  for(const c of topic.chapters){
   if(c.id===nid)return c.title;
@@ -602,7 +738,7 @@ function studyTools(){
 function studyRefs(refs=[]){return refs.map(ref=>`<button class="mini-btn" data-study-ref="${esc(ref)}">${esc(studyNodeTitle(ref))} ←</button>`).join(' ')}
 function wireStudyRefs(root=document){
  root.querySelectorAll('[data-study-ref]').forEach(b=>b.onclick=()=>{
-  const x=b.dataset.studyRef,found=flat(topic).find(v=>v.b.id===x);
+  const x=mergedAliases.get(b.dataset.studyRef)||b.dataset.studyRef,found=flat(topic).find(v=>v.b.id===x);
   if(found){close();select(topic.id,x);return}
   const c=topic.chapters.find(v=>v.id===x);
   if(c){close();select(topic.id,c.id);return}
@@ -691,12 +827,12 @@ function studyEventRow(e){
  return `<div class="study-event ${e.unread?'study-unread':''}"><div><strong>${esc(e.title)}</strong><small>${esc(studyEventLabel(e))} · ${esc(e.actor)} · ${esc(fmt(e.date))}</small></div><div class="study-buttons"><button class="mini-btn" data-event-nav="${esc(e.id)}">לפתיחה</button><button class="mini-btn" data-event-hist="${esc(e.id)}">גרסאות</button></div></div>`;
 }
 function wireStudyEvents(events,root){
- root.querySelectorAll('[data-event-nav]').forEach(b=>b.onclick=()=>{
+ root.querySelectorAll('[data-event-nav]').forEach(b=>b.onclick=async()=>{
   const e=events.find(x=>String(x.id)===b.dataset.eventNav);if(!e)return;
   const t=data.topics.find(t=>t.id===e.topicId);
   if(!t){toast('הפריט אינו גלוי כעת.');return}
   const bid=e.kind==='branch'?e.nodeId:e.kind==='chapter'?e.nodeId:null;
-  close();select(t.id,bid||null);
+  close();if(!await select(t.id,bid||null))return;
   if(e.type==='summary')studySummaries();if(e.type==='resource'&&studyResources.some(r=>r.id===e.entityId&&r.kind==='evidence'))openProof(e.entityId);
  });
  root.querySelectorAll('[data-event-hist]').forEach(b=>b.onclick=()=>{
@@ -793,24 +929,48 @@ async function studyWatchAll(){
   $$('[data-watch-topic]').forEach(form=>{form.onsubmit=async e=>{e.preventDefault();try{const f=new FormData(form);await api('study/watch','PUT',{topicId:form.dataset.watchTopic,level:Number(val(f,'level')),email:f.has('email')});toast('נשמר.');updateStudyBadge()}catch(e){toast(e.message)}}});
  }catch(e){toast(e.message)}
 }
+async function loadMergeOrigins(bid,root){
+ try{
+  const r=await api('study/merge-origins?branchId='+encodeURIComponent(bid));if(!root?.isConnected||!r.origins.length)return;
+  root.hidden=false;
+  root.innerHTML=`<h2>גופי הענפים שמוזגו</h2><p class="muted">הנוסח המקורי של כל ענף נשמר כאן. עמדות המשתתפים, המענים והראיות הועברו לענף המאוחד.</p>${r.origins.map(o=>{const p=o.payload,e=o.editorial;return `<details class="study-fold"><summary>${esc(p.title)} · ${esc(fmt(o.date))}</summary><p class="study-text">${esc(p.subtitle||'')}</p><p class="study-text">${esc(p.summary||'')}</p>${(p.arguments||[]).map(x=>`<div class="arg"><b>${esc(x.label)}</b><p class="study-text">${esc(x.text)}</p></div>`).join('')}<p class="study-text">${esc(p.editorNote||'')}</p>${(p.references||[]).map(x=>`<p>${url(x.url)?`<a href="${esc(url(x.url))}" target="_blank" rel="noopener noreferrer">${esc(x.title)}</a>`:esc(x.title)} · ${esc(x.kind||'')}</p>`).join('')}${box('נקודות לבירור',p.agreements||[],'')}${box('שאלות',p.questions||[],'')}${e?`<h4>תקציר העורך המקורי</h4><p class="study-text">${esc(e.summary)}</p>${box('נקודות שסומנו',e.agreements||[],'')}${box('שאלות העורך',e.questions||[],'')}`:''}${me?.role==='admin'?`<button class="mini-btn" data-merge-history="${esc(o.id)}">היסטוריית הענף המקורי</button>`:''}</details>`}).join('')}`;
+  root.querySelectorAll('[data-merge-history]').forEach(b=>b.onclick=()=>studyHistory('node',b.dataset.mergeHistory));
+ }catch(e){if(root?.isConnected){root.hidden=false;root.textContent=e.message}}
+}
+function mergeBranchesForm(){
+ if(!gate()||me?.role!=='admin')return;
+ const tid=topic.id,branches=flat(topic),opts=Object.fromEntries(branches.map(({c,b})=>[b.id,c.title+' / '+b.shortTitle]));
+ if(branches.length<2){toast('נדרשים שני ענפים בסוגיה זו.');return}
+ modal('מיזוג ענפים כפולים',`<p>בחרו ענף שמבקשים לאחד וענף שיישאר פעיל. גוף הענף המקורי נשמר לעיון; דברי הכותבים, הראיות, המענים וקישורים ישנים נשמרים. אם אותו כותב פרסם עמדות בשני הענפים, או אם צדדי המחלוקת שונים, המערכת לא תמזג אוטומטית.</p><form class="formgrid" id="mergePreviewForm">${sel('הענף שיועבר','sourceId',opts,branch?.id||branches[0].b.id)}${sel('הענף שיישאר','targetId',opts,branches.find(({b})=>b.id!==(branch?.id||branches[0].b.id))?.b.id)}${end('בדיקה לפני מיזוג')}</form><div id="mergePreview"></div>`);
+ wire('#mergePreviewForm',async f=>{
+  const sourceId=val(f,'sourceId'),targetId=val(f,'targetId'),r=await api('study/merge-preview?sourceId='+encodeURIComponent(sourceId)+'&targetId='+encodeURIComponent(targetId));
+  const root=$('#mergePreview');if(!root||topic.id!==tid)return;
+  root.innerHTML=`<div class="listbox"><b>${esc(r.source.title)} ← אל ${esc(r.target.title)}</b><p>${r.stats.positions} עמדות · ${r.stats.comments} מענים · ${r.stats.proofs} דברי פלפול · ${r.stats.resources} ראיות מקושרות · ${r.stats.summaries} תמציות עם הפניות</p>${r.conflicts.length?`<p class="pending">לא ניתן למזג: לשמות הבאים יש דברים כפולים: ${esc(r.conflicts.join(', '))}</p>`:''}${r.sideConflict?'<p class="pending">צדדי המחלוקת אינם זהים; אי אפשר לשנות את משמעות דברי הכותבים.</p>':''}${r.tooManyOrigins?'<p class="pending">מגבלת מספר הענפים המאוחדים הושגה.</p>':''}${r.canMerge?'<p>המיזוג ישמור את המזהים וההיסטוריה. אין ביטול אוטומטי של המיזוג. לאחר האישור הכתיבה תימשך בענף המאוחד.</p><button class="btn danger" id="confirmMerge">אישור מיזוג</button>':''}</div>`;
+  if($('#confirmMerge'))$('#confirmMerge').onclick=async()=>{
+   if(!confirm('למזג את הענפים? לא ניתן לפצל אותם שוב באופן אוטומטי.'))return;
+   const button=$('#confirmMerge');button.disabled=true;
+   try{await api('study/merge','POST',{sourceId,targetId,sourceUpdatedAt:r.source.updatedAt,targetUpdatedAt:r.target.updatedAt,confirm:true});close();await loadStudyTree();select(tid,targetId);toast('הענפים מוזגו. הקישורים הישנים מפנים לענף המאוחד.')}catch(e){button.disabled=false;toast(e.message)}
+  };
+ });
+}
 async function studyManage(){
  if(me?.role!=='admin'||!gate())return;
  try{
-  const r=await api('study/tree?all=1'),ns=r.nodes;
+  const r=await fetchTreeScope(topic.id,true),directory=await fetchDirectory(true),ns=[...r.nodes,...directory.filter(n=>n.id!==topic.id)];
   const current=branch?.id||topic.id;
   const label=n=>(n.archived?'[הוסר] ':'')+(n.kind==='topic'?'סוגיה: ':n.kind==='chapter'?'פרק: ':'ענף: ')+n.payload.title;
   const opts=Object.fromEntries(ns.filter(n=>n.topicId===topic.id||n.kind==='topic').map(n=>[n.id,label(n)]));
-  modal('ניהול מבנה ותוכן',`<p>אפשר לשנות כותרות, סדר, גוף הענף ומראי מקומות, להוסיף פרקים וענפים ולהסירם מהציבור. הסרה הפיכה: הדיונים, התמציות והגרסאות נשמרים.</p><form id="studyPickNode" class="formgrid">${sel('בחירת פריט','nodeId',opts,current)}${end('עריכת הפריט')}</form><div class="study-buttons">${studyButton('addStudyTopic','סוגיה חדשה')}${studyButton('addStudyChapter','פרק חדש')}${studyButton('addStudyBranch','ענף חדש')}${studyButton('editStudyEvidence','כרטיסי ראיות')}${topic.id==='bein-hashmashot'?studyButton('editStudyComparison','מפת השיטות'):''}</div>`);
-  wire('#studyPickNode',async f=>editStudyNode(ns,ns.find(n=>n.id===val(f,'nodeId'))));
+  modal('ניהול מבנה ותוכן',`<p>אפשר לשנות כותרות, סדר, גוף הענף ומראי מקומות, להוסיף פרקים וענפים ולהסירם מהציבור. הסרה הפיכה: הדיונים, התמציות והגרסאות נשמרים.</p><form id="studyPickNode" class="formgrid">${sel('בחירת פריט','nodeId',opts,current)}${end('עריכת הפריט')}</form><div class="study-buttons">${studyButton('addStudyTopic','סוגיה חדשה')}${studyButton('addStudyChapter','פרק חדש')}${studyButton('addStudyBranch','ענף חדש')}${studyButton('editStudyEvidence','כרטיסי ראיות')}${studyButton('mergeBranches','מיזוג ענפים כפולים')}${topic.id==='bein-hashmashot'?studyButton('editStudyComparison','מפת השיטות'):''}</div>`);
+  wire('#studyPickNode',async f=>{const n=ns.find(n=>n.id===val(f,'nodeId'));if(n?.kind==='topic'&&n.id!==topic.id){const x=await fetchTreeScope(n.id,true);editStudyNode([...x.nodes,...directory.filter(v=>v.id!==n.id)],x.nodes.find(v=>v.id===n.id))}else editStudyNode(ns,n)});
   $('#addStudyTopic').onclick=()=>editStudyNode(ns,null,'topic');
   $('#addStudyChapter').onclick=()=>editStudyNode(ns,null,'chapter');
   $('#addStudyBranch').onclick=()=>editStudyNode(ns,null,'branch');
-  $('#editStudyEvidence').onclick=()=>studyManageResources('evidence');
+  $('#editStudyEvidence').onclick=()=>studyManageResources('evidence');$('#mergeBranches').onclick=()=>mergeBranchesForm();
   if($('#editStudyComparison'))$('#editStudyComparison').onclick=()=>studyManageResources('comparison');
  }catch(e){toast(e.message)}
 }
 function editStudyNode(ns,n,kind=n?.kind){
- const p=n?.payload||{},tid=n?.topicId||topic.id,admin=me?.role==='admin';
+ const p=n?.payload||{},tid=n?.topicId||topic?.id||null,admin=me?.role==='admin';
  const parents=kind==='chapter'?ns.filter(v=>v.kind==='topic'&&v.id===tid&&!v.archived):kind==='branch'?ns.filter(v=>v.kind==='chapter'&&v.topicId===tid&&!v.archived):[];
  const parent=n?.parentId||(kind==='branch'?chapter?.id:tid)||parents[0]?.id;
  if(kind!=='topic'&&!parents.length){toast('יש להוסיף פרק תחילה.');if(kind==='branch'&&!n)quickStructure('chapter');return}
@@ -818,7 +978,7 @@ function editStudyNode(ns,n,kind=n?.kind){
  const title=({topic:'סוגיה',chapter:'פרק',branch:'ענף'})[kind];
  const related=new Set(p.related||[]);
  const rank=n?.rank??Math.max(-10,...ns.filter(x=>x.kind===kind&&x.parentId===(kind==='topic'?null:parent)).map(x=>x.rank))+10;
- modal((n?'עריכת ':'פתיחת ')+title,`<form id="studyNodeForm" class="formgrid">${kind==='topic'&&!n?`<div class="listbox scope-rule"><b>בית המדרש נועד לבירור הלכה בלבד</b><p>${esc(scopeRule)}</p></div>`:''}${field('כותרת '+title,'title','text',p.title||'','required maxlength="200"')}${kind==='topic'?area('מה השאלה העומדת לבירור?','intro',p.intro||'','maxlength="12000" rows="5"')+(!n?`<div class="listbox"><h3>פרק ראשון</h3><p class="muted">אפשר להתחיל בפרק אחד ולהוסיף לאחר מכן.</p>${field('שם הפרק','firstChapter','text','עיקר הסוגיה','required maxlength="200"')}${field('שם הענף הראשון (רשות)','firstBranch','text','','maxlength="200"')}${area('נקודת הבירור בענף הראשון (רשות)','firstQuestion','','maxlength="8000"')}</div>`:'')+(admin&&data.topics.find(t=>t.id===tid)?.legacyDemo&&n?`<label><input type="checkbox" name="hideDemo" ${p.hideDemo?'checked':''}> הסתרת חומר ההדגמה</label>`:''):sel('בתוך','parentId',Object.fromEntries(parents.map(x=>[x.id,x.payload.title])),parent)+(kind==='chapter'?area('פתיחה לפרק','intro',p.intro||'','maxlength="8000" rows="4"'):`${area('נקודת הבירור','summary',p.summary||'','required maxlength="8000" rows="5"')}<p class="muted">אין צורך להכריע כעת: אפשר להוסיף ראיות, קושיות ותמציות לאחר יצירת הענף.</p><details class="study-fold"><summary>פרטים נוספים (רשות)</summary>${field('כותרת קצרה','shortTitle','text',p.shortTitle||'','maxlength="200"')}${area('כותרת משנה','subtitle',p.subtitle||'','maxlength="2000"')}${area('הערת העורך','editorNote',p.editorNote||'','maxlength="8000"')}${admin?area('נקודות מוסכמות לפי העורך','agreements',(p.agreements||[]).join('\n')):''}${area('שאלות לבירור — שורה לכל שאלה','questions',(p.questions||[]).join('\n'))}${sel('מצב','status',admin?{open:'בבירור',disputed:'במחלוקת',agreed:'סוכם'}:{open:'בבירור',disputed:'במחלוקת'},p.status==='agreed'&&!admin?'open':p.status||'open')}<h4>שמות הצדדים</h4>${Object.keys(defaults).map(k=>field(defaults[k],'side_'+k,'text',p.sides?.[k]||defaults[k],'maxlength="200"')).join('')}<h4>מראי מקומות</h4><div id="sourceRows"></div><button type="button" class="btn outline" id="addSourceRow">＋ מקור</button><h4>טענות פתיחה</h4><div id="argumentRows"></div><button type="button" class="btn outline" id="addArgumentRow">＋ טענה</button><h4>ענפים מקבילים</h4><div class="study-ref-picker">${ns.filter(x=>x.kind==='branch'&&x.topicId===tid&&x.id!==n?.id).map(x=>`<label><input type="checkbox" name="related" value="${esc(x.id)}" ${related.has(x.id)?'checked':''}> ${esc(x.payload.title)}</label>`).join('')}</div></details>`)}${kind==='chapter'?`<label><input type="checkbox" name="secondary" ${p.secondary?'checked':''}> פרק נספח</label>`:''}${n?`<details class="study-fold"><summary>היסטוריה וסדר</summary>${field('סדר הופעה','rank','number',rank,'required min="0" max="100000"')}${admin?`<label><input type="checkbox" name="archived" ${n.archived?'checked':''}> הסרה מהציבור (אפשר להשיב)</label>`:''}<button type="button" class="btn outline" id="studyStructureHistory">היסטוריית הפריט</button></details>`:`<input type="hidden" name="rank" value="${rank}">`}${end(n?'שמירת השינויים':'יצירה ופתיחת הסוגיה')}</form>`);
+ modal((n?'עריכת ':'פתיחת ')+title,`<form id="studyNodeForm" class="formgrid">${kind==='topic'&&!n?`<div class="listbox scope-rule"><b>בית המדרש נועד לבירור הלכה בלבד</b><p>${esc(scopeRule)}</p></div>`:''}${field('כותרת '+title,'title','text',p.title||'','required maxlength="200"')}${kind==='topic'?area('מה השאלה העומדת לבירור?','intro',p.intro||'','maxlength="12000" rows="5"')+(!n?`<div class="listbox"><h3>פרק ראשון</h3><p class="muted">אפשר להתחיל בפרק אחד ולהוסיף לאחר מכן.</p>${field('שם הפרק','firstChapter','text','עיקר הסוגיה','required maxlength="200"')}${field('שם הענף הראשון (רשות)','firstBranch','text','','maxlength="200"')}${area('נקודת הבירור בענף הראשון (רשות)','firstQuestion','','maxlength="8000"')}</div>`:'')+(admin&&data.topics.find(t=>t.id===tid)?.hasDemo&&n?`<label><input type="checkbox" name="hideDemo" ${p.hideDemo?'checked':''}> הסתרת חומר ההדגמה</label>`:''):sel('בתוך','parentId',Object.fromEntries(parents.map(x=>[x.id,x.payload.title])),parent)+(kind==='chapter'?area('פתיחה לפרק','intro',p.intro||'','maxlength="8000" rows="4"'):`${area('נקודת הבירור','summary',p.summary||'','required maxlength="8000" rows="5"')}<p class="muted">אין צורך להכריע כעת: אפשר להוסיף ראיות, קושיות ותמציות לאחר יצירת הענף.</p><details class="study-fold"><summary>פרטים נוספים (רשות)</summary>${field('כותרת קצרה','shortTitle','text',p.shortTitle||'','maxlength="200"')}${area('כותרת משנה','subtitle',p.subtitle||'','maxlength="2000"')}${area('הערת העורך','editorNote',p.editorNote||'','maxlength="8000"')}${admin?area('נקודות מוסכמות לפי העורך','agreements',(p.agreements||[]).join('\n')):''}${area('שאלות לבירור — שורה לכל שאלה','questions',(p.questions||[]).join('\n'))}${sel('מצב','status',admin?{open:'בבירור',disputed:'במחלוקת',agreed:'סוכם'}:{open:'בבירור',disputed:'במחלוקת'},p.status==='agreed'&&!admin?'open':p.status||'open')}<h4>שמות הצדדים</h4>${Object.keys(defaults).map(k=>field(defaults[k],'side_'+k,'text',p.sides?.[k]||defaults[k],'maxlength="200"')).join('')}<h4>מראי מקומות</h4><div id="sourceRows"></div><button type="button" class="btn outline" id="addSourceRow">＋ מקור</button><h4>טענות פתיחה</h4><div id="argumentRows"></div><button type="button" class="btn outline" id="addArgumentRow">＋ טענה</button><h4>ענפים מקבילים</h4><div class="study-ref-picker">${ns.filter(x=>x.kind==='branch'&&x.topicId===tid&&x.id!==n?.id).map(x=>`<label><input type="checkbox" name="related" value="${esc(x.id)}" ${related.has(x.id)?'checked':''}> ${esc(x.payload.title)}</label>`).join('')}</div></details>`)}${kind==='chapter'?`<label><input type="checkbox" name="secondary" ${p.secondary?'checked':''}> פרק נספח</label>`:''}${n?`<details class="study-fold"><summary>היסטוריה וסדר</summary>${field('סדר הופעה','rank','number',rank,'required min="0" max="100000"')}${admin?`<label><input type="checkbox" name="archived" ${n.archived?'checked':''}> הסרה מהציבור (אפשר להשיב)</label>`:''}<button type="button" class="btn outline" id="studyStructureHistory">היסטוריית הפריט</button></details>`:`<input type="hidden" name="rank" value="${rank}">`}${end(n?'שמירת השינויים':'יצירה ופתיחת הסוגיה')}</form>`);
  if($('#studyStructureHistory'))$('#studyStructureHistory').onclick=()=>studyHistory('node',n.id);
  if(kind==='branch'){
   const addSource=(x={})=>addStudyRow($('#sourceRows'),[['מראה מקום','title',x.title||'','text'],['קישור (רשות)','url',x.url||'','url'],['סוג המקור','kind',x.kind||'','text']]);
@@ -847,7 +1007,7 @@ async function studyManageResources(kind){
  if(me?.role!=='admin'||!gate())return;
  const tid=topic.id;
  try{
-  const r=await api('study/tree?all=1');
+  const r=await fetchTreeScope(tid,true);
   if(topic.id!==tid)return;
   const resources=r.resources.filter(x=>x.kind===kind&&x.topicId===tid);
   if(kind==='comparison'){editStudyResource(resources[0]||null,kind,resources);return}
@@ -912,10 +1072,10 @@ async function authorProfile(uid){
   const selectEl=$('#authorTopic'),works=$('#authorWorks');
   let request=0;
   const load=async()=>{
-   const token=++request,tid=selectEl.value,t=data.topics.find(x=>x.id===tid);
-   if(!t)return;
+   const token=++request,tid=selectEl.value;
    works.textContent='טוען את דברי המשתתף…';
    try{
+    const t=await ensureTopic(tid);if(!t)return;
     const r=await api('study/compare?topicId='+encodeURIComponent(tid)+'&users='+encodeURIComponent(uid));
     if(!works.isConnected||token!==request||serial!==profileSerial)return;
     works.innerHTML=comparisonMarkup(t,r,[d.author]);
@@ -958,7 +1118,7 @@ async function adminReports(status='open',offset=0){
   modal('פניות לעיון הגבאים',`<label class="field">הצגה<select id="reportFilter">${options({open:'ממתינות לטיפול',closed:'טופלו',all:'כל הפניות'},status)}</select></label><p class="muted">זהות הפונה והנימוקים גלויים לגבאים בלבד.</p>${r.reports.map(x=>`<article class="adminitem"><b>${esc(x.title)}</b> · ${esc(x.reporter)}<small> · ${esc(fmt(x.created_at))} · ${x.status==='open'?'ממתינה':'טופלה'}</small><p class="study-text">${esc(x.reason)}</p>${x.review_note?`<p class="muted">הערת גבאי: ${esc(x.review_note)}</p>`:''}<div class="study-buttons"><button class="mini-btn" data-report-open="${esc(x.id)}">פתיחת הפריט</button><button class="btn outline small" data-report-review="${esc(x.id)}">${x.status==='open'?'סימון כטופלה':'פתיחה מחדש'}</button></div></article>`).join('')||'<p class="empty">אין פניות במצב זה.</p>'}<div class="study-buttons">${offset?studyButton('reportPrev','קודמות'):''}${r.more?studyButton('reportNext','נוספות'):''}</div>`);
   $('#reportFilter').onchange=e=>adminReports(e.target.value);
   if($('#reportPrev'))$('#reportPrev').onclick=()=>adminReports(status,Math.max(0,offset-100));if($('#reportNext'))$('#reportNext').onclick=()=>adminReports(status,offset+100);
-  $$('[data-report-open]').forEach(b=>b.onclick=()=>{const x=r.reports.find(y=>y.id===b.dataset.reportOpen);if(!x)return;close();select(x.topic_id,x.node_id===x.topic_id?null:x.node_id);if(x.entity_type==='resource')openProof(x.entity_id);else if(x.entity_type!=='node')studyHistory(x.entity_type,x.entity_id)});
+  $$('[data-report-open]').forEach(b=>b.onclick=async()=>{const x=r.reports.find(y=>y.id===b.dataset.reportOpen);if(!x)return;close();if(!await select(x.topic_id,x.node_id===x.topic_id?null:x.node_id))return;if(x.entity_type==='resource')openProof(x.entity_id);else if(x.entity_type!=='node')studyHistory(x.entity_type,x.entity_id)});
   $$('[data-report-review]').forEach(b=>b.onclick=()=>{const x=r.reports.find(y=>y.id===b.dataset.reportReview);modal('טיפול בפנייה',`<form id="reviewReportForm" class="formgrid">${area('הערת הגבאי (רשות)','note',x.review_note||'','maxlength="2000"')}${end(x.status==='open'?'סימון כטופלה':'פתיחה מחדש')}</form>`);wire('#reviewReportForm',async f=>{await api('study/report-review','PUT',{id:x.id,status:x.status==='open'?'closed':'open',note:val(f,'note'),expectedUpdatedAt:x.updated_at});adminReports(status,offset)})});
  }catch(e){toast(e.message)}
 }
@@ -1032,6 +1192,6 @@ document.addEventListener('click',e=>{const report=e.target.closest('[data-repor
 $('#modal').addEventListener('close',()=>{privateGeneration++;profileSerial++;flushWritingDrafts()});
 window.addEventListener('beforeunload',e=>{if([...activeDrafts].some(x=>x.dirty())){e.preventDefault();e.returnValue=''}});
 notice('טוען את בית המדרש…');label();
-(async()=>{try{await refreshMe();await loadStudyTree();}finally{booting=false;fromHash();label();if(preview)notice('');updateStudyBadge()}})().catch(e=>{notice('אירעה תקלה בטעינת האתר. נסו לרענן את הדף.');console.error(e)});
+(async()=>{try{await refreshMe();await loadStudyTree();}finally{booting=false;fromHash();label();if(preview)notice('תוכן בית המדרש זמין באתר המחובר לשרת.');updateStudyBadge()}})().catch(e=>{notice('אירעה תקלה בטעינת האתר. נסו לרענן את הדף.');console.error(e)});
 setInterval(()=>{if(!document.hidden){updateStudyBadge();updatePrivateBadge();updateAdminBadge()}},30000);
 })();
