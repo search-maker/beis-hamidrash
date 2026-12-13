@@ -723,3 +723,36 @@ test('Practical reliability: permanent nicknames, draft conflicts, search, readi
   const a=await visitor.call(q),b=await visitor.call(q+'&offset=25');assert.equal(a.status,200);assert.equal(a.data.results.length,25);assert.equal(b.data.results.length,10);assert.equal(new Set([...a.data.results,...b.data.results].map(x=>x.id)).size,35);
  });
 });
+
+
+test('Admin two-factor setup, login, one-time recovery and password reset preserve the second factor',async t=>{
+ const {mf,db}=await instance();t.after(()=>mf.dispose());
+ const owner=client(mf,'192.0.2.151'),newBrowser=client(mf,'192.0.2.152'),other=client(mf,'192.0.2.153'),member=client(mf,'192.0.2.154');
+ const r=await owner.call('register','POST',registration('factor-owner',{adminCode:setupCode}));assert.equal(r.status,200);
+ const m=await member.call('register','POST',registration('factor-member'));assert.equal(m.status,200);
+ assert.equal((await owner.call('admin/user','POST',{id:m.data.me.id,status:'approved'})).status,200);
+ assert.equal((await member.call('security/setup','POST',{currentPassword:pass})).status,403);
+ const setup=await owner.call('security/setup','POST',{currentPassword:pass});assert.equal(setup.status,200);assert.match(setup.data.secret,/^[A-Z2-7]{32}$/);
+ const {createHmac}=await import('node:crypto');
+ const bytes=[];let value=0,bits=0;
+ for(const c of setup.data.secret){value=(value<<5)|'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(c);bits+=5;if(bits>=8){bytes.push((value>>>(bits-8))&255);bits-=8}}
+ const otpAt=step=>{const counter=Buffer.alloc(8);counter.writeBigUInt64BE(BigInt(step));const b=createHmac('sha1',Buffer.from(bytes)).update(counter).digest(),o=b.at(-1)&15;return String((b.readUInt32BE(o)&0x7fffffff)%1000000).padStart(6,'0')};
+ const step=Math.floor(Date.now()/30000),otp=otpAt(step);
+ assert.equal((await owner.call('security/enable','POST',{currentPassword:pass,otp:'abc'})).status,400);
+ assert.equal((await other.call('login','POST',{handle:'factor-owner',password:pass})).status,200);
+ const enabled=await owner.call('security/enable','POST',{currentPassword:pass,otp});assert.equal(enabled.status,200,JSON.stringify(enabled.data));assert.equal(enabled.data.me.twoFactor,true);assert.equal(enabled.data.recoveryCodes.length,10);
+ assert.equal((await other.call('me')).data.me,null);
+ const stored=await db.prepare('SELECT totp_secret,totp_recovery_codes FROM users WHERE id=?').bind(r.data.me.id).first();
+ assert(!stored.totp_secret.includes(setup.data.secret));assert(!stored.totp_recovery_codes.includes(enabled.data.recoveryCodes[0]));
+ const challenge=await newBrowser.call('login','POST',{handle:'factor-owner',password:pass});assert.equal(challenge.data.needsOtp,true);assert.equal((await newBrowser.call('me')).data.me,null);
+ assert.equal((await newBrowser.call('login','POST',{handle:'factor-owner',password:pass,otp})).status,401);
+ assert.equal((await newBrowser.call('login','POST',{handle:'factor-owner',password:pass,otp:enabled.data.recoveryCodes[0]})).status,200);
+ assert.equal((await other.call('login','POST',{handle:'factor-owner',password:pass,otp:enabled.data.recoveryCodes[0]})).status,401);
+ assert.equal((await newBrowser.call('profile','PUT',{email:'factor-owner@example.test',currentPassword:pass,password:'new-factor-password'})).status,403);
+ assert.equal((await other.call('recover','POST',{email:'factor-owner@example.test'})).status,200);
+ const token=emailToken(mailboxes.get(mf),'factor-owner@example.test','reset-password');assert(token);
+ assert.equal((await other.call('password/reset','POST',{token,password:'new-factor-password'})).status,200);
+ assert.equal((await other.call('login','POST',{handle:'factor-owner',password:'new-factor-password'})).data.needsOtp,true);
+ assert.equal((await other.call('login','POST',{handle:'factor-owner',password:'new-factor-password',otp:enabled.data.recoveryCodes[1]})).status,200);
+ const disabled=await other.call('security/disable','POST',{currentPassword:'new-factor-password',otp:enabled.data.recoveryCodes[2]});assert.equal(disabled.status,200);assert.equal(disabled.data.me.twoFactor,false);
+});
