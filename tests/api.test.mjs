@@ -626,3 +626,35 @@ test('Every application queues a notice to the configured mailbox, even while ow
  assert.equal(notices.length,1,'The configured mailbox and verified administrator must not receive duplicates');
  assert(notices[0].textContent.includes('second-new-applicant'));
 });
+
+
+test('Admin dashboard counts, filters and pages registration requests without disclosing them publicly',async t=>{
+ const {mf,db,mails}=await instance();t.after(()=>mf.dispose());
+ const owner=client(mf,'192.0.2.101',false),a=client(mf,'192.0.2.102'),b=client(mf,'192.0.2.103',false),reader=client(mf,'192.0.2.104');
+ const ro=await owner.call('register','POST',registration('dashboard-owner',{adminCode:setupCode}));assert.equal(ro.status,200);
+ assert.equal((await owner.call('admin/pending-count')).status,403);
+ const token=emailToken(mails,'dashboard-owner@example.test');assert(token);
+ assert.equal((await owner.call('email/verify','POST',{token})).status,200);
+ const ra=await a.call('register','POST',registration('dashboard-ready')),rb=await b.call('register','POST',registration('dashboard-unverified'));
+ assert.equal(ra.status,200);assert.equal(rb.status,200);
+ assert.equal((await reader.call('admin/pending-count')).status,401);
+ assert.equal((await a.call('admin/pending-count')).status,403);
+ assert.equal((await a.call('admin?status=pending')).status,403);
+ const count=await owner.call('admin/pending-count');assert.equal(count.status,200);assert.deepEqual(count.data,{pending:2,ready:1});
+ const list=await owner.call('admin?status=pending');assert.equal(list.status,200);assert.equal(list.data.ready,1);
+ assert.deepEqual(list.data.users.map(u=>u.id),[ra.data.me.id,rb.data.me.id]);
+ assert.equal(list.data.users[1].email_verified_at,null);
+ assert(mails.some(m=>m.to[0].email==='dashboard-owner@example.test'&&m.subject==='בקשת הרשמה חדשה — בית המדרש'&&m.textContent.includes('https://example.test/#admin')));
+ assert.equal((await owner.call('admin/user','POST',{id:rb.data.me.id,status:'approved'})).status,403);
+ assert.equal((await owner.call('admin/user','POST',{id:ra.data.me.id,status:'approved'})).status,200);
+ assert.deepEqual((await owner.call('admin/pending-count')).data,{pending:1,ready:0});
+ assert.equal((await owner.call('admin?status=bogus')).status,400);
+ assert.equal((await owner.call('admin?status=pending&offset=-1')).status,400);
+ // Seed pending rows without sending emails, to cover pagination beyond the first 100.
+ const insert="INSERT INTO users(id,handle,display_name,password_hash,recovery_hash,role,status,application_note,created_at,is_owner,email,email_verified_at) VALUES(?,?,?,?,?,'member','pending','',?,0,?,?)";
+ await db.batch(Array.from({length:101},(_,i)=>db.prepare(insert).bind('dash-'+i,'dash-'+i,'Pending '+i,'unused','',new Date(1700000000000+i*1000).toISOString(),'dash-'+i+'@example.test','2025-01-01T00:00:00Z')));
+ const page1=await owner.call('admin?status=pending&offset=0'),page2=await owner.call('admin?status=pending&offset=100');
+ assert.equal(page1.status,200);assert.equal(page2.status,200);assert.equal(page1.data.users.length,100);assert.equal(page1.data.more,true);assert.equal(page2.data.users.length,2);assert.equal(page2.data.more,false);
+ assert.equal(new Set([...page1.data.users,...page2.data.users].map(x=>x.id)).size,102);
+ assert.deepEqual((await owner.call('admin/pending-count')).data,{pending:102,ready:101});
+});
