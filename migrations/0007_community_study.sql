@@ -27,6 +27,7 @@ CREATE TABLE study_personal (
 );
 CREATE INDEX study_personal_recent ON study_personal(user_id,kind,updated_at);
 CREATE TABLE study_seen (user_id TEXT PRIMARY KEY REFERENCES users(id), cursor INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE study_order_guards (id TEXT PRIMARY KEY, valid INTEGER NOT NULL CHECK(valid=1));
 CREATE TRIGGER study_proof_create AFTER INSERT ON study_proof_posts
 BEGIN
  INSERT INTO study_events(node_id,topic_id,entity_type,entity_id,actor_id,author_id,target_user_id,action,after_json,created_at)

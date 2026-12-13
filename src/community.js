@@ -82,12 +82,20 @@ export async function communityApi(path,{db,user,d,url,h,admin,readNode,topicMet
   if(!admin&&founder.created_by!==user.id)fail(403,'רק מייסד הסוגיה או מנהל יכולים לשנות את סדרה.');
   const rows=await all(db,'SELECT n.id,n.updated_at FROM study_nodes n WHERE parent_id=? AND '+active('n')+' ORDER BY rank,id',p.id);
   if(!Array.isArray(d.items)||d.items.length!==rows.length||d.items.length>200||new Set(d.items.map(x=>x?.id)).size!==rows.length||d.items.some(x=>!rows.some(y=>y.id===x?.id&&y.updated_at===x.updatedAt)))fail(409,'מבנה הפרק השתנה. רעננו.');
-  // Check all revisions in each update so a concurrent structural edit cannot be overwritten.
+  // A D1 batch is atomic. A checked guard row makes any stale revision abort
+  // the whole transaction, rather than leaving a partially reordered list.
   if(rows.length){
    const revision=JSON.stringify(Object.fromEntries(rows.map(x=>[x.id,x.updated_at])));
-   const order=JSON.stringify(d.items.map(x=>x.id)),at=stamp();
-   const result=await db.prepare("WITH expected AS MATERIALIZED (SELECT key,value FROM json_each(?)), guard AS MATERIALIZED (SELECT COUNT(*) AS total, SUM(CASE WHEN e.value=n.updated_at THEN 1 ELSE 0 END) AS matched FROM study_nodes n LEFT JOIN expected e ON e.key=n.id WHERE n.parent_id=? AND n.archived=0) UPDATE study_nodes SET rank=10*(SELECT CAST(j.key AS INTEGER) FROM json_each(?) j WHERE j.value=study_nodes.id),updated_at=?,edited_by=? WHERE parent_id=? AND archived=0 AND (SELECT total FROM guard)=? AND (SELECT matched FROM guard)=?").bind(revision,p.id,order,at,user.id,p.id,rows.length,rows.length).run();
-   if(result.meta.changes!==rows.length)fail(409,'מבנה הפרק השתנה.');
+   const order=JSON.stringify(d.items.map(x=>x.id));
+   const at=new Date(Math.max(Date.now(),...rows.map(x=>Date.parse(x.updated_at)+1))).toISOString();
+   const guard=id();
+   try{
+    await db.batch([
+     db.prepare("INSERT INTO study_order_guards(id,valid) SELECT ?,CASE WHEN (SELECT COUNT(*) FROM study_nodes n WHERE n.parent_id=? AND n.archived=0)=? AND (SELECT COUNT(*) FROM study_nodes n JOIN json_each(?) j ON j.key=n.id AND j.value=n.updated_at WHERE n.parent_id=? AND n.archived=0)=? AND EXISTS(SELECT 1 FROM study_nodes p WHERE p.id=? AND "+active('p')+") THEN 1 ELSE 0 END").bind(guard,p.id,rows.length,revision,p.id,rows.length,p.id),
+     db.prepare("UPDATE study_nodes SET rank=10*(SELECT CAST(j.key AS INTEGER) FROM json_each(?) j WHERE j.value=study_nodes.id),updated_at=?,edited_by=? WHERE parent_id=? AND archived=0").bind(order,at,user.id,p.id),
+     db.prepare('DELETE FROM study_order_guards WHERE id=?').bind(guard)
+    ]);
+   }catch(e){if(/CHECK constraint/i.test(e.message))fail(409,'מבנה הפרק השתנה. רעננו.');throw e}
   }
   return json({ok:true});
  }
