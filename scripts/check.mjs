@@ -20,5 +20,6 @@ try {
  execFileSync(process.execPath,['--check','src/worker.js']);
  execFileSync(process.execPath,['--check','public/app.js']);
  execFileSync(process.execPath,['--check','src/mail.js']);
+ execFileSync(process.execPath,['--check','src/study.js']);
  console.log(`HTML and server syntax valid; ${Object.keys(branches).length} branches preserved.`);
 } finally { rmSync(dir,{recursive:true,force:true}); }

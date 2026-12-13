@@ -23,7 +23,7 @@ export async function createFixture(options={}) {
  const db=await mf.getD1Database('DB');
  for(const file of readdirSync('migrations').filter(x=>x.endsWith('.sql')).sort()) {
   const source=readFileSync('migrations/'+file,'utf8').replace(/^--.*$/gm,'');
-  const statements=source.trim().split(/;\s*(?=CREATE|PRAGMA|ALTER|UPDATE|DROP|$)/).map(x=>x.trim()).filter(Boolean);
+  const statements=source.trim().split(/;\s*(?=CREATE|PRAGMA|ALTER|UPDATE|DROP|INSERT|$)/).map(x=>x.trim()).filter(Boolean);
   for(const sql of statements) await db.prepare(sql).run();
   if(file==='0001_initial.sql' && options.beforeUpgrade) await options.beforeUpgrade(db);
  }

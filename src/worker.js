@@ -1,5 +1,5 @@
-import catalog from './catalog.json' with { type: 'json' };
 import { checkMail, sendAccountLink, queuedMail, flushMail } from './mail.js';
+import { studyRoutes, studyApi, branchMeta, topicMeta, queueStudyMail } from './study.js';
 
 const SESSION_SECONDS = 7 * 86400;
 const ITERATIONS = 100000; // Workers Web Crypto supports up to 100,000 PBKDF2 iterations.
@@ -62,9 +62,8 @@ function list(data, key, max = 12500) {
   if (!Array.isArray(value) || value.length > 100 || value.some(x => typeof x !== 'string') || value.join('\n').length > max) fail(400, 'רשימה לא תקינה: ' + key);
   return value.map(x => x.trim()).filter(Boolean);
 }
-function branchId(value) {
-  if (typeof value !== 'string' || !Object.hasOwn(catalog.branches, value)) fail(404, 'הענף לא נמצא.');
-  return value;
+async function branchId(value,db,includeArchived=false) {
+  return (await branchMeta(db,value,fail,includeArchived)).id;
 }
 function publicUser(u) {
   return u ? { id: u.id, handle: u.handle, name: u.display_name, email:u.email, emailVerified:!!u.email_verified_at, role: u.role, status: u.status, isOwner:!!u.is_owner, reviewedAt: u.reviewed_at } : null;
@@ -151,6 +150,7 @@ async function api(req, env) {
   const writes = !['GET','HEAD'].includes(method);
   if (writes && (req.headers.get('Origin') !== url.origin || req.headers.get('Sec-Fetch-Site') === 'cross-site')) fail(403, 'מקור הבקשה אינו מורשה.');
   const routes = {
+    ...studyRoutes,
     me:'GET', register:'POST', login:'POST', recover:'POST', 'password/reset':'POST', 'email/verify':'POST', 'email/resend':'POST', logout:'POST', profile:'PUT', branch:'GET', position:'PUT', comment:'POST', history:'GET', proposal:'POST',
     admin:'GET', 'admin/user':'POST', 'admin/role':'POST', 'admin/editorial':'PUT', 'admin/moderate':'POST', 'admin/proposal':'POST'
   };
@@ -168,6 +168,7 @@ async function api(req, env) {
     requireUser(user);
     await rate(db, 'write:'+user.id, 120, 60);
   }
+  if (Object.hasOwn(studyRoutes,path)) return studyApi(path,{db,user,d,url,env,h:{fail,json,text,list,choice,requireUser,id}});
   if (path === 'me') return json({ me:publicUser(user), ownerReady:!!await db.prepare('SELECT id FROM users WHERE is_owner=1').first() });
   if (path === 'register') {
     const h = handle(d), p = password(d), name = text(d,'name',60,true), note = text(d,'applicationNote',600), email=emailAddress(d);
@@ -262,21 +263,21 @@ async function api(req, env) {
     return json({me:publicUser(updated),emailSent});
   }
   if (path === 'branch') {
-    const bid=branchId(url.searchParams.get('id')), admin=user?.role==='admin';
+    const admin=user?.role==='admin'&&user.status==='approved', bid=await branchId(url.searchParams.get('id'),db,admin);
     const positions=await db.prepare('SELECT p.*,u.display_name FROM positions p JOIN users u ON u.id=p.user_id WHERE p.branch_id=? AND (?=1 OR p.hidden=0) ORDER BY p.created_at LIMIT 500').bind(bid,admin?1:0).all();
     const comments=await db.prepare('SELECT c.*,u.display_name FROM comments c JOIN users u ON u.id=c.user_id LEFT JOIN positions p ON p.id=c.target_id WHERE c.branch_id=? AND (?=1 OR (c.hidden=0 AND (c.target_id IS NULL OR p.hidden=0))) ORDER BY c.created_at DESC LIMIT 500').bind(bid,admin?1:0).all();
     const e=await db.prepare('SELECT * FROM editorials WHERE branch_id=?').bind(bid).first();
-    return json({positions:positions.results.map(positionView),comments:comments.results.reverse().map(c=>({id:c.id,userId:c.user_id,name:c.display_name,targetId:c.target_id,text:c.text,hidden:!!c.hidden,createdAt:c.created_at})),editorial:e?{summary:e.summary,agreements:JSON.parse(e.agreements),questions:JSON.parse(e.questions),status:e.status}:null});
+    return json({positions:positions.results.map(positionView),comments:comments.results.reverse().map(c=>({id:c.id,userId:c.user_id,name:c.display_name,targetId:c.target_id,text:c.text,hidden:!!c.hidden,createdAt:c.created_at,updatedAt:c.updated_at||c.created_at})),editorial:e?{summary:e.summary,agreements:JSON.parse(e.agreements),questions:JSON.parse(e.questions),status:e.status}:null});
   }
   if (path === 'position') {
     requireUser(user,false,true);
-    const bid=branchId(d.branchId), side=choice(d.side,catalog.branches[bid].sides), thesis=text(d,'thesis',5000,true), evidence=text(d,'evidence',12000), rebuttal=text(d,'rebuttal',12000), sources=JSON.stringify(list(d,'sources')), status=choice(d.status,['open','partial','agreed','withdrawn']);
+    const meta=await branchMeta(db,d.branchId,fail), bid=meta.id, side=choice(d.side,Object.keys(JSON.parse(meta.payload).sides||{pro:1,con:1,other:1})), thesis=text(d,'thesis',5000,true), evidence=text(d,'evidence',12000), rebuttal=text(d,'rebuttal',12000), sources=JSON.stringify(list(d,'sources')), status=choice(d.status,['open','partial','agreed','withdrawn']);
     const existing=await db.prepare('SELECT * FROM positions WHERE branch_id=? AND user_id=?').bind(bid,user.id).first();
     if (existing?.hidden) fail(403,'העמדה הוסתרה על ידי העורך.');
     if (existing) {
       if (typeof d.expectedUpdatedAt!=='string') fail(409,'יש לרענן את העמדה לפני עריכה.');
       const updated=new Date(Math.max(Date.now(),Date.parse(existing.updated_at)+1)).toISOString();
-      const r=await db.prepare('UPDATE positions SET side=?,thesis=?,evidence=?,rebuttal=?,sources=?,status=?,updated_at=? WHERE id=? AND user_id=? AND updated_at=? AND hidden=0').bind(side,thesis,evidence,rebuttal,sources,status,updated,existing.id,user.id,d.expectedUpdatedAt).run();
+      const r=await db.prepare('UPDATE positions SET side=?,thesis=?,evidence=?,rebuttal=?,sources=?,status=?,updated_at=?,edited_by=? WHERE id=? AND user_id=? AND updated_at=? AND hidden=0').bind(side,thesis,evidence,rebuttal,sources,status,updated,user.id,existing.id,user.id,d.expectedUpdatedAt).run();
       if (!r.meta.changes) fail(409,'העמדה השתנתה בינתיים. רעננו לפני שמירה.');
     } else {
       if (d.expectedUpdatedAt != null) fail(409,'העמדה השתנתה. רעננו לפני שמירה.');
@@ -288,23 +289,24 @@ async function api(req, env) {
   if (path === 'history') {
     const pid=url.searchParams.get('id'), p=await db.prepare('SELECT * FROM positions WHERE id=?').bind(pid).first();
     if (!p || (p.hidden && user?.role!=='admin')) fail(404,'העמדה לא נמצאה.');
-    const r=await db.prepare('SELECT snapshot FROM position_history WHERE position_id=? ORDER BY id DESC LIMIT 100').bind(pid).all();
+    await branchId(p.branch_id,db,user?.role==='admin');
+    const r=await db.prepare("SELECT snapshot FROM position_history WHERE position_id=? AND (?=1 OR created_at>COALESCE((SELECT MAX(created_at) FROM study_events WHERE entity_type='position' AND entity_id=? AND action IN ('hide','restore')),'')) ORDER BY id DESC LIMIT 100").bind(pid,user?.role==='admin'?1:0,pid).all();
     return json({history:r.results.map(x=>JSON.parse(x.snapshot))});
   }
   if (path === 'comment') {
     requireUser(user,false,true);
-    const bid=branchId(d.branchId), value=text(d,'text',6000,true), target=d.targetId??null;
+    const bid=await branchId(d.branchId,db), value=text(d,'text',6000,true), target=d.targetId??null;
     if (target !== null) {
       if (typeof target!=='string') fail(400,'מזהה עמדה אינו תקין.');
       if (!await db.prepare('SELECT id FROM positions WHERE id=? AND branch_id=? AND hidden=0').bind(target,bid).first()) fail(404,'העמדה לתגובה לא נמצאה.');
     }
-    await db.prepare('INSERT INTO comments(id,branch_id,user_id,target_id,text,created_at) VALUES(?,?,?,?,?,?)').bind(id(),bid,user.id,target,value,now()).run();
+    await db.prepare('INSERT INTO comments(id,branch_id,user_id,target_id,text,created_at,updated_at) VALUES(?,?,?,?,?,?,?)').bind(id(),bid,user.id,target,value,now(),now()).run();
     return json({ok:true});
   }
   if (path === 'proposal') {
     requireUser(user,false,true);
-    const tid=choice(d.topicId,catalog.topics), bid=d.branchId==null?null:branchId(d.branchId);
-    if (bid && catalog.branches[bid].topicId!==tid) fail(400,'הענף אינו שייך לסוגיה.');
+    const tid=(await topicMeta(db,d.topicId,fail)).id, meta=d.branchId==null?null:await branchMeta(db,d.branchId,fail),bid=meta?.id||null;
+    if (bid && meta.topic_id!==tid) fail(400,'הענף אינו שייך לסוגיה.');
     await db.prepare('INSERT INTO proposals(id,user_id,topic_id,branch_id,title,text,created_at) VALUES(?,?,?,?,?,?,?)').bind(id(),user.id,tid,bid,text(d,'title',150,true),text(d,'text',6000,true),now()).run();
     return json({ok:true});
   }
@@ -359,14 +361,14 @@ async function api(req, env) {
     return json({ok:true});
   }
   if (path === 'admin/editorial') {
-    await db.prepare('INSERT INTO editorials(branch_id,summary,agreements,questions,status,updated_at) VALUES(?,?,?,?,?,?) ON CONFLICT(branch_id) DO UPDATE SET summary=excluded.summary,agreements=excluded.agreements,questions=excluded.questions,status=excluded.status,updated_at=excluded.updated_at')
-      .bind(branchId(d.branchId),text(d,'summary',8000,true),JSON.stringify(list(d,'agreements',8000)),JSON.stringify(list(d,'questions',8000)),choice(d.status,['open','disputed','agreed']),now()).run();
+    await db.prepare('INSERT INTO editorials(branch_id,summary,agreements,questions,status,updated_at,edited_by) VALUES(?,?,?,?,?,?,?) ON CONFLICT(branch_id) DO UPDATE SET summary=excluded.summary,agreements=excluded.agreements,questions=excluded.questions,status=excluded.status,updated_at=excluded.updated_at,edited_by=excluded.edited_by')
+      .bind(await branchId(d.branchId,db,true),text(d,'summary',8000,true),JSON.stringify(list(d,'agreements',8000)),JSON.stringify(list(d,'questions',8000)),choice(d.status,['open','disputed','agreed']),now(),user.id).run();
     return json({ok:true});
   }
   if (path === 'admin/moderate') {
     const table=choice(d.type,['position','comment'])==='position'?'positions':'comments';
     if (typeof d.hidden!=='boolean') fail(400,'מצב הסתרה אינו תקין.');
-    const r=await db.prepare(`UPDATE ${table} SET hidden=? WHERE id=?`).bind(d.hidden?1:0,text(d,'id',64,true)).run();
+    const r=await db.prepare(`UPDATE ${table} SET hidden=?,edited_by=?,updated_at=? WHERE id=?`).bind(d.hidden?1:0,user.id,now(),text(d,'id',64,true)).run();
     if (!r.meta.changes) fail(404,'הפריט לא נמצא.');
     return json({ok:true});
   }
@@ -406,6 +408,7 @@ export default {
   async scheduled(event, env) {
     const t=Math.floor(Date.now()/1000);
     await env.DB.batch([env.DB.prepare('DELETE FROM sessions WHERE expires_at<=?').bind(t),env.DB.prepare('DELETE FROM rate_limits WHERE expires_at<=?').bind(t),env.DB.prepare('DELETE FROM account_tokens WHERE expires_at<=?').bind(t)]);
+    await queueStudyMail(env.DB,env);
     await flushMail(env.DB,env);
   }
 };
