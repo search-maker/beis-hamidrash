@@ -157,7 +157,7 @@ async function api(req, env) {
   const routes = {
     ...studyRoutes,...privateRoutes,
     me:'GET', register:'POST', login:'POST', recover:'POST', 'password/reset':'POST', 'email/verify':'POST', 'email/resend':'POST', logout:'POST', profile:'PUT', branch:'GET', position:'PUT', comment:'POST', history:'GET', proposal:'POST',
-    admin:'GET', 'admin/pending-count':'GET', 'admin/user':'POST', 'admin/role':'POST', 'admin/editorial':'PUT', 'admin/moderate':'POST', 'admin/proposal':'POST'
+    admin:'GET', 'admin/mail':'GET', 'admin/mail-retry':'POST', 'admin/pending-count':'GET', 'admin/user':'POST', 'admin/role':'POST', 'admin/editorial':'PUT', 'admin/moderate':'POST', 'admin/proposal':'POST'
   };
   if (!Object.hasOwn(routes, path)) fail(404, 'הפעולה לא נמצאה.');
   if (routes[path] !== method) fail(405, 'שיטת בקשה אינה נתמכת.');
@@ -365,6 +365,17 @@ async function api(req, env) {
     return json({ok:true});
   }
   requireUser(user,true,true);
+  if (path === 'admin/mail') {
+    const r=await db.prepare("SELECT id,recipient,subject,attempts,next_attempt_at FROM mail_outbox ORDER BY CASE WHEN attempts>=8 THEN 0 ELSE 1 END,next_attempt_at,id LIMIT 101").all();
+    const counts=await db.prepare("SELECT COUNT(*) AS total,COALESCE(SUM(attempts>=8),0) AS failed FROM mail_outbox").first();
+    return json({items:r.results.slice(0,100),more:r.results.length>100,...counts});
+  }
+  if (path === 'admin/mail-retry') {
+    const id=text(d,'id',240,true);
+    const r=await db.prepare("UPDATE mail_outbox SET attempts=0,next_attempt_at=? WHERE id=? AND attempts>=8").bind(Math.floor(Date.now()/1000),id).run();
+    if(!r.meta.changes)fail(409,'ההודעה אינה בתור הכשלים. רעננו.');
+    return json({ok:true});
+  }
   if (path === 'admin/pending-count') {
     const r=await db.prepare("SELECT COUNT(*) AS pending,COALESCE(SUM(email_verified_at IS NOT NULL),0) AS ready FROM users WHERE status='pending' AND role='member'").first();
     return json(r);
@@ -380,10 +391,10 @@ async function api(req, env) {
       db.prepare('SELECT status,COUNT(*) AS count FROM users GROUP BY status'),
       db.prepare('SELECT p.*,u.display_name FROM proposals p JOIN users u ON u.id=p.user_id ORDER BY created_at DESC LIMIT 500'),
       db.prepare("SELECT a.*,u.display_name FROM audit a JOIN users u ON u.id=a.user_id WHERE a.action IN ('user_status','user_role') ORDER BY a.id DESC LIMIT 30"),
-      db.prepare('SELECT COUNT(*) count FROM mail_outbox'),
+      db.prepare('SELECT COUNT(*) count,COALESCE(SUM(attempts>=8),0) AS failed FROM mail_outbox'),
       db.prepare("SELECT COUNT(*) AS count FROM users WHERE status='pending' AND role='member' AND email_verified_at IS NOT NULL")
     ]);
-    return json({users:users.results.slice(0,size),totals:totals.results,proposals:proposals.results,audit:audit.results,pendingMail:mailQueue.results[0].count,ready:ready.results[0].count,offset,more:users.results.length>size});
+    return json({users:users.results.slice(0,size),totals:totals.results,proposals:proposals.results,audit:audit.results,pendingMail:mailQueue.results[0].count,failedMail:mailQueue.results[0].failed,ready:ready.results[0].count,offset,more:users.results.length>size});
   }
   if (path === 'admin/role') {
     if (!user.is_owner) fail(403,'רק בעל האתר רשאי למנות מנהלים ולהסיר הרשאת ניהול.');

@@ -127,7 +127,8 @@ export async function studyApi(path,{db,user,d,url,env,h}) {
   const previous=old?JSON.parse(old.payload):{};
   let payload;
   if(kind==='evidence'){
-   payload={id:previous.id||'ev-'+id(),title:text(p,'title',300,true),category:text(p,'category',200,true),source:text(p,'source',8000,true),claim:text(p,'claim',12000,true),reply:text(p,'reply',12000),state:text(p,'state',2000),quotation:text(p,'quotation',12000),scholar:text(p,'scholar',200),branches:refs(p.branches||[])};
+   payload={...previous,id:previous.id||'ev-'+id(),title:text(p,'title',300,true),category:text(p,'category',200,true),source:text(p,'source',8000,true),claim:text(p,'claim',12000,true),reply:text(p,'reply',12000),state:text(p,'state',2000),quotation:text(p,'quotation',12000),scholar:text(p,'scholar',200),branches:refs(p.branches||[]),book:text(p,'book',300),locator:text(p,'locator',300),sourceUrl:text(p,'sourceUrl',2000),sourceStatus:choice(p.sourceStatus||'unspecified',['unspecified','primary','secondary','interpretation','hypothesis'])};
+  if(payload.sourceUrl){let ok=false;try{ok=['http:','https:'].includes(new URL(payload.sourceUrl).protocol)}catch{}if(!ok)fail(400,'קישור המקור אינו תקין.');}
   if(!admin&&(!payload.branches.length||!await first(db,'SELECT n.id FROM study_nodes n WHERE n.id IN ('+payload.branches.map(()=>'?').join(',')+') AND '+active('n')+' LIMIT 1',...payload.branches)))fail(400,'יש לקשר את הראיה לענף פעיל.');
   } else {
    if(t.id!=='bein-hashmashot')fail(400,'מפת השיטות הנוכחית שייכת לסוגיית בין השמשות.');
