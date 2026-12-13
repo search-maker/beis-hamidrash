@@ -83,6 +83,52 @@ try{
  await member.locator('.comment [data-study-history]').click();
  await expect(member.locator('#modalTitle')).toHaveText('היסטוריית גרסאות');await member.locator('#close').click();
 
+
+ // A regular approved participant creates a complete new topic, not an administrator.
+ await member.locator('#homeLink').click();
+ await expect(member.locator('#main h1')).toHaveText('בית המדרש הערוך');
+ await member.locator('#newTopic').click();
+ await member.locator('#studyNodeForm [name=title]').fill('סוגיה שנוסדה בידי משתתף');
+ await member.locator('#studyNodeForm [name=intro]').fill('פתיחת השאלה');
+ await member.locator('#studyNodeForm [name=firstBranch]').fill('בירור ראשון');
+ await member.locator('#studyNodeForm [name=firstQuestion]').fill('שאלת הסוגיה');
+ await member.locator('#studyNodeForm [type=submit]').click();
+ await expect(member.locator('#main h1')).toHaveText('סוגיה שנוסדה בידי משתתף');
+ await member.locator('#start').click();
+ await expect(member.locator('#main h1')).toHaveText('בירור ראשון');
+ const communityHash=await member.evaluate(()=>location.hash);
+ await member.locator('#addBranchEvidence').click();
+ await member.locator('#studyResourceForm [name=title]').fill('ראיה של המשתתף');
+ await member.locator('#studyResourceForm [name=source]').fill('מראה מקום בדיקה');
+ await member.locator('#studyResourceForm [name=quotation]').fill('לשון המקור');
+ await member.locator('#studyResourceForm [name=claim]').fill('ראיה ממשית מתוך המקור');
+ await member.locator('#studyResourceForm [type=submit]').click();
+ await expect(member.locator('#modalTitle')).toContainText('ראיה של המשתתף');
+ await member.locator('[data-verdict=agree]').click();
+ await expect(member.locator('[data-verdict=agree]')).toContainText('(1)');
+ await member.locator('#proofRespond').click();
+ await member.locator('#proofReplyForm [name=body]').fill('טיוטת בירור של המשתתף');
+ await member.locator('#proofReplyForm [data-save-draft]').click();
+ await expect(member.locator('#toast')).toContainText('הטיוטה נשמרה');
+ await member.locator('#proofReplyForm [name=body]').fill('');
+ member.once('dialog',d=>d.accept());await member.locator('#proofReplyForm [data-load-draft]').click();
+ await expect(member.locator('#proofReplyForm [name=body]')).toHaveValue('טיוטת בירור של המשתתף');
+ await member.locator('#proofReplyForm [type=submit]').click();
+ await expect(member.locator('#proofThread')).toContainText('טיוטת בירור של המשתתף');
+ await member.locator('#proofBookmark').click();await expect(member.locator('#toast')).toContainText('נשמר בסימניות');
+ await member.locator('#close').click();
+ // Another account reads and responds to the participant-founded topic.
+ await owner.goto(base+'/'+communityHash);await owner.reload();
+ await expect(owner.locator('#main h1')).toHaveText('בירור ראשון');
+ await owner.locator('[data-open-proof]').first().click();
+ await expect(owner.locator('#proofThread')).toContainText('טיוטת בירור של המשתתף');
+ await owner.locator('[data-proof-reply]').first().click();
+ await owner.locator('#proofReplyForm [name=quotation]').fill('טיוטת בירור');
+ await owner.locator('#proofReplyForm [name=body]').fill('יישוב על דברי המשתתף');
+ await owner.locator('#proofReplyForm [type=submit]').click();
+ await expect(owner.locator('#proofThread')).toContainText('יישוב על דברי המשתתף');await owner.locator('#close').click();
+ assert.equal(await member.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+ await member.goto(base+'/#'+tid+'/'+bid);await owner.goto(base+'/#'+tid+'/'+bid);
  await owner.locator('#account').click();await owner.locator('#adminOpen').click();await owner.locator('#adminFilter').selectOption('all');
  await owner.locator('#adminUsers .adminitem').filter({hasText:memberHandle}).getByRole('button',{name:'מינוי למנהל',exact:true}).click();
  await owner.locator('#roleForm [name=currentPassword]').fill(pass);await owner.locator('#roleForm [type=submit]').click();
