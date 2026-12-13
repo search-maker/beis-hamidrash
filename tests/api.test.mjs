@@ -348,7 +348,7 @@ test('Study platform: structure, history, comparison, summaries and watches pres
   assert((await b.call('study/inbox')).data.unread>0);
   const before=mails.length;
   // Run the actual scheduled Worker handler (mocked provider, no real mail).
-  await mf.dispatchScheduled();
+  const cron=await (await mf.getWorker()).scheduled({cron:'*/5 * * * *'});assert.equal(cron.outcome,'ok');
   assert(mails.slice(before).some(m=>m.to[0].email==='study-b@example.test'&&m.subject.startsWith('עדכונים —')));
   assert(!mails.slice(before).some(m=>m.to[0].email==='study-a@example.test'&&m.subject.startsWith('עדכונים —')));
   assert.equal((await b.call('study/watch','PUT',{topicId:tid,level:0,email:false})).status,200);
