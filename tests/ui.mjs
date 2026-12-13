@@ -12,7 +12,7 @@ const errors=[];
 const track=p=>{p.on('pageerror',e=>{errors.push(e.message);console.error('Browser exception:',e.message)});p.on('console',m=>{if(m.type()==='error'){errors.push(m.text());console.error('Browser console:',m.text())}});};
 const owner=await (await browser.newContext({viewport:{width:1440,height:1000}})).newPage();track(owner);
 const member=await (await browser.newContext({viewport:{width:390,height:844}})).newPage();track(member);
-const pass='UI-test-password-12345',memberHandle='ui-member';
+const pass='UI-test-password-12345',memberHandle='לומד הלכה';
 async function verifyEmail(page,email){
  const token=emailToken(mails,email);assert(token);
  await page.goto(base+'/#verify-email/'+token);
@@ -41,7 +41,7 @@ try{
  await owner.locator('.post.mine [data-history]').click();await expect(owner.locator('#modalBody')).toContainText('עמדת בדיקה מתוך ממשק האתר');await owner.locator('#close').click();
  await member.goto(base+'/#'+tid+'/'+bid);await member.locator('#account').click();await member.locator('#regAlt').click();
  await member.locator('[name=name]').fill('משתתף הבדיקה');await member.locator('[name=email]').fill('ui-member@example.test');
- await member.locator('[name=handle]').fill(memberHandle);await member.locator('[name=password]').fill(pass);await member.locator('[name=accept]').check();
+ await member.locator('[name=handle]').fill(memberHandle);await expect(member.locator('[name=password]')).toHaveAttribute('minlength','8');await member.locator('[name=password]').fill(pass);await member.locator('[name=accept]').check();
  await member.locator('#authForm [type=submit]').click();await member.locator('#registrationDone').click();
  await expect(member.locator('#modalBody')).not.toContainText('קוד שחזור');
  await verifyEmail(member,'ui-member@example.test');await member.goto(base+'/#'+tid+'/'+bid);
@@ -88,6 +88,7 @@ try{
  await member.locator('#homeLink').click();
  await expect(member.locator('#main h1')).toHaveText('בית המדרש הערוך');
  await member.locator('#newTopic').click();
+ await expect(member.locator('#studyNodeForm')).toContainText('קדמות ספר הזוהר');
  await member.locator('#studyNodeForm [name=title]').fill('סוגיה שנוסדה בידי משתתף');
  await member.locator('#studyNodeForm [name=intro]').fill('פתיחת השאלה');
  await member.locator('#studyNodeForm [name=firstBranch]').fill('בירור ראשון');
@@ -128,6 +129,35 @@ try{
  await owner.locator('#proofReplyForm [type=submit]').click();
  await expect(owner.locator('#proofThread')).toContainText('יישוב על דברי המשתתף');await owner.locator('#close').click();
  assert.equal(await member.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+
+ // Check private correspondence from a phone and from the desktop, independently of public discussions.
+ await member.locator('#privateMessages').click();
+ await expect(member.locator('#modalTitle')).toHaveText('הודעות פרטיות');
+ await member.locator('#privateCompose').click();
+ await member.locator('[name=privateContactQuery]').fill('עורך הבדיקה');
+ await member.locator('#privateContactResults [data-private-user]').filter({hasText:'עורך הבדיקה'}).click();
+ await member.locator('#privateSendForm [name=body]').fill('שאלה פרטית מאת המשתתף');
+ await member.locator('#privateSendForm [type=submit]').click();
+ await expect(member.locator('#privateThread')).toContainText('שאלה פרטית מאת המשתתף');
+ await member.locator('#close').click();
+ await owner.locator('#privateMessages').click();
+ await expect(owner.locator('#modalTitle')).toHaveText('הודעות פרטיות');
+ await owner.locator('.private-conversation').filter({hasText:'משתתף מעודכן'}).click();
+ await expect(owner.locator('#privateThread')).toContainText('שאלה פרטית מאת המשתתף');
+ await owner.locator('#privateSendForm [name=body]').fill('תשובה פרטית מאת העורך');
+ await owner.locator('#privateSendForm [type=submit]').click();
+ await expect(owner.locator('#privateThread')).toContainText('תשובה פרטית מאת העורך');
+ await owner.locator('#close').click();
+ await member.locator('#privateMessages').click();
+ await member.locator('.private-conversation').filter({hasText:'עורך הבדיקה'}).click();
+ await expect(member.locator('#privateThread')).toContainText('תשובה פרטית מאת העורך');
+ await member.locator('#privateBlock').click({trial:true});
+ member.once('dialog',d=>d.accept());await member.locator('#privateBlock').click();
+ await expect(member.locator('#privateSendForm')).toHaveCount(0);
+ member.once('dialog',d=>d.accept());await member.locator('#privateBlock').click();
+ await expect(member.locator('#privateSendForm')).toBeVisible();
+ assert.equal(await member.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+ await member.locator('#close').click();
  await member.goto(base+'/#'+tid+'/'+bid);await owner.goto(base+'/#'+tid+'/'+bid);
  await owner.locator('#account').click();await owner.locator('#adminOpen').click();await owner.locator('#adminFilter').selectOption('all');
  await owner.locator('#adminUsers .adminitem').filter({hasText:memberHandle}).getByRole('button',{name:'מינוי למנהל',exact:true}).click();

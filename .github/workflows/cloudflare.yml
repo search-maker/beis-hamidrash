@@ -64,6 +64,8 @@ jobs:
       - name: Verify deployment access
         run: node -e "if (!process.env.CLOUDFLARE_API_TOKEN) { console.error('Cloudflare deployment access is not configured'); process.exit(1); }"
       - run: npm run deploy -- --yes
+      - name: Apply explicitly requested one-time owner recovery
+        run: node scripts/restore-owner.mjs
       - name: Upload database backup privately
         if: ${{ always() && github.event.repository.private == true }}
         uses: actions/upload-artifact@v4

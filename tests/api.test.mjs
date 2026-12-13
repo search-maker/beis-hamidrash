@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { createFixture as instance, setupCode, mailboxes, emailToken } from './fixture.mjs';
+import { ownerRecoveryStatement, ownerEmail, ownerName } from '../scripts/restore-owner.mjs';
 const pass='test-only-password-123';
 const catalog=JSON.parse(readFileSync('src/catalog.json','utf8'));
 const bid=Object.keys(catalog.branches)[0];
@@ -462,4 +463,110 @@ test('A non-administrator can found and develop a complete study; public and pri
   assert.equal((await owner.call('community/edit-reply','PUT',{id:pid,hidden:false,expectedUpdatedAt:hidden.updatedAt})).status,200);
   assert.equal((await reader.call('community/proof?id='+encodeURIComponent(rid))).data.replies.length,2);
  });
+});
+
+
+test('Multiword handles, simpler passwords and private correspondence with isolated access',async t=>{
+ const {mf,db,mails}=await instance();t.after(()=>mf.dispose());
+ const owner=client(mf,'192.0.2.71'),a=client(mf,'192.0.2.72'),b=client(mf,'192.0.2.73'),pending=client(mf,'192.0.2.74'),visitor=client(mf,'192.0.2.75');
+ const ro=await owner.call('register','POST',registration('dm-owner',{adminCode:setupCode}));assert.equal(ro.status,200);
+ const ra=await a.call('register','POST',registration('dm-a',{handle:'אוהב תורה',name:'אוהב תורה',password:'abcdefgh'}));
+ const rb=await b.call('register','POST',registration('dm-b',{handle:'לומד  הלכה',name:'לומד הלכה',password:'סיסמהארוכה'}));
+ assert.equal(ra.status,200,JSON.stringify(ra.data));assert.equal(rb.status,200,JSON.stringify(rb.data));
+ const aid=ra.data.me.id,bid2=rb.data.me.id,oid=ro.data.me.id;
+ assert.equal(rb.data.me.handle,'לומד הלכה');
+ assert.equal((await pending.call('register','POST',registration('too-short',{password:'abcdefg'}))).status,400);
+ const pr=await pending.call('register','POST',registration('dm-pending'));assert.equal(pr.status,200);
+ for(const uid of [aid,bid2])assert.equal((await owner.call('admin/user','POST',{id:uid,status:'approved'})).status,200);
+ await t.test('Spaces in login names and simple member password accepted',async()=>{
+  assert.equal((await a.call('logout','POST',{})).status,200);
+  assert.equal((await a.call('login','POST',{handle:'  אוהב   תורה  ',password:'abcdefgh'})).status,200);
+  assert.equal((await b.call('login','POST',{handle:'לומד הלכה',password:'סיסמהארוכה'})).status,200);
+  const d=await a.call('profile','PUT',{name:'אוהב תורה',email:'dm-a@example.test',currentPassword:'abcdefgh',password:'simplexx'});assert.equal(d.status,200);
+  assert.equal((await a.call('login','POST',{handle:'אוהב תורה',password:'simplexx'})).status,200);
+  assert.equal((await owner.call('profile','PUT',{name:'מנהל',email:'dm-owner@example.test',currentPassword:pass,password:'abcdefgh'})).status,400);
+ });
+ await t.test('Send, reply, read and list private messages without leaking public or admin data',async()=>{
+  assert.equal((await visitor.call('private/inbox')).status,401);
+  assert.equal((await pending.call('private/inbox')).status,403);
+  assert.equal((await a.call('private/send','POST',{userId:pr.data.me.id,body:'לא מורשה'})).status,404);
+  assert.equal((await a.call('private/send','POST',{userId:aid,body:'לעצמו'})).status,400);
+  const contacts=await a.call('private/contacts?q='+encodeURIComponent('לומד הלכה'));
+  assert.equal(contacts.status,200);assert.deepEqual(contacts.data.contacts,[{id:bid2,name:'לומד הלכה'}]);
+  const sent=await a.call('private/send','POST',{userId:bid2,body:'הודעה-פרטית-לבדיקה'});assert.equal(sent.status,200,JSON.stringify(sent.data));
+  assert.equal((await b.call('private/unread')).data.unread,1);
+  const inbox=(await b.call('private/inbox')).data;assert.equal(inbox.unread,1);assert.equal(inbox.conversations[0].userId,aid);
+  const thread=(await b.call('private/thread?userId='+aid)).data;assert.equal(thread.messages[0].body,'הודעה-פרטית-לבדיקה');assert.equal(thread.messages[0].mine,false);
+  assert.equal((await b.call('private/read','POST',{userId:aid,through:thread.messages[0].id})).data.unread,0);
+  assert.equal((await b.call('private/send','POST',{userId:aid,body:'תשובה-פרטית-לבדיקה'})).status,200);
+  const own=(await a.call('private/thread?userId='+bid2)).data;
+  assert.equal(own.messages.length,2);assert.equal(own.messages[1].body,'תשובה-פרטית-לבדיקה');assert.equal(own.messages[1].mine,false);
+  assert.equal((await owner.call('private/thread?userId='+aid)).data.messages.length,0);
+  assert.equal((await owner.call('private/thread?userId='+bid2+'&senderId='+aid)).data.messages.length,0);
+  assert.equal((await owner.call('private/inbox')).data.conversations.length,0);
+  assert.equal((await owner.call('private/read','POST',{userId:aid,through:own.messages[1].id})).status,200);
+  assert.equal((await a.call('private/unread')).data.unread,1);
+  const search=await visitor.call('community/search?q='+encodeURIComponent('הודעה-פרטית-לבדיקה'));assert.equal(search.status,200);assert.equal(search.data.results.length,0);
+  assert(!JSON.stringify((await owner.call('admin')).data).includes('הודעה-פרטית-לבדיקה'));
+  assert(!JSON.stringify((await visitor.call('community/latest')).data).includes('הודעה-פרטית-לבדיקה'));
+ });
+ await t.test('Participants may block and unblock correspondence; recipients cannot be spoofed',async()=>{
+  assert.equal((await b.call('private/block','PUT',{userId:aid,blocked:true})).status,200);
+  assert.equal((await a.call('private/send','POST',{userId:bid2,body:'חסומה'})).status,403);
+  assert.equal((await b.call('private/send','POST',{userId:aid,body:'חסומה'})).status,403);
+  assert.equal((await a.call('private/thread?userId='+bid2)).data.canSend,false);
+  assert.equal((await b.call('private/thread?userId='+aid)).data.blockedByMe,true);
+  assert.equal((await b.call('private/block','PUT',{userId:aid,blocked:false})).status,200);
+  assert.equal((await a.call('private/send','POST',{userId:bid2,senderId:oid,body:'חזרה לשיחה'})).status,200);
+  const rows=(await db.prepare("SELECT sender_id,recipient_id FROM private_messages WHERE body='חזרה לשיחה'").all()).results;
+  assert.deepEqual(rows,[{sender_id:aid,recipient_id:bid2}]);
+ });
+ await t.test('Password reset permits simple member passwords',async()=>{
+  assert.equal((await visitor.call('recover','POST',{email:'dm-a@example.test'})).status,200);
+  const token=emailToken(mails,'dm-a@example.test','reset-password');assert(token);
+  assert.equal((await visitor.call('password/reset','POST',{token,password:'newwords'})).status,200);
+  assert.equal((await visitor.call('login','POST',{handle:'אוהב תורה',password:'newwords'})).status,200);
+ });
+});
+
+test('Operator owner recovery retains the account identity, revokes old access, and runs once',async t=>{
+ const {mf,db,mails}=await instance();t.after(()=>mf.dispose());
+ const old=client(mf,'192.0.2.81'),recover=client(mf,'192.0.2.82');
+ const r=await old.call('register','POST',registration('old-forum-owner',{adminCode:setupCode}));assert.equal(r.status,200);
+ const ownerId=r.data.me.id;
+ assert.equal((await old.call('position','PUT',position({thesis:'דברי בעל האתר הקודם'}))).status,200);
+ assert.equal((await recover.call('recover','POST',{email:'old-forum-owner@example.test'})).status,200);
+ const oldToken=emailToken(mails,'old-forum-owner@example.test','reset-password');assert(oldToken);
+ await db.prepare(ownerRecoveryStatement()).run();
+ const u=await db.prepare('SELECT id,handle,display_name,email,email_verified_at,is_owner,role FROM users WHERE is_owner=1').first();
+ assert.deepEqual(u,{id:ownerId,handle:ownerName,display_name:ownerName,email:ownerEmail,email_verified_at:null,is_owner:1,role:'admin'});
+ assert.equal((await old.call('me')).data.me,null);
+ assert.equal((await recover.call('password/reset','POST',{token:oldToken,password:pass})).status,400);
+ assert.equal((await old.call('login','POST',{handle:'old-forum-owner',password:pass})).status,401);
+ const saved=await db.prepare('SELECT user_id,thesis FROM positions WHERE user_id=?').bind(ownerId).first();
+ assert.equal(saved.thesis,'דברי בעל האתר הקודם');
+ assert.equal((await recover.call('recover','POST',{email:ownerEmail})).status,200);
+ const token=emailToken(mails,ownerEmail,'reset-password');assert(token);
+ assert.equal((await recover.call('password/reset','POST',{token,password:'abcdefgh'})).status,400);
+ assert.equal((await recover.call('password/reset','POST',{token,password:'twelveletters'})).status,200);
+ const logged=await recover.call('login','POST',{handle:ownerName,password:'twelveletters'});assert.equal(logged.status,200);assert.equal(logged.data.me.isOwner,true);assert.equal(logged.data.me.emailVerified,true);
+ const hash=(await db.prepare('SELECT password_hash FROM users WHERE id=?').bind(ownerId).first()).password_hash;
+ await db.prepare(ownerRecoveryStatement()).run();
+ assert.equal((await db.prepare('SELECT password_hash FROM users WHERE id=?').bind(ownerId).first()).password_hash,hash);
+ assert.equal((await recover.call('me')).data.me.id,ownerId);
+ const marker=await db.prepare('SELECT * FROM owner_recovery_jobs').first();assert.equal(marker.password_hash,'');assert.equal(marker.new_user_id,'');
+});
+
+test('Operator recovery creates the initial owner if absent and refuses identity collisions',async t=>{
+ const {mf,db}=await instance();t.after(()=>mf.dispose());
+ await db.prepare(ownerRecoveryStatement()).run();
+ const u=await db.prepare('SELECT handle,email,role,status,is_owner FROM users WHERE is_owner=1').first();
+ assert.deepEqual(u,{handle:ownerName,email:ownerEmail,role:'admin',status:'approved',is_owner:1});
+ const second=await instance();t.after(()=>second.mf.dispose());
+ const owner=client(second.mf,'192.0.2.83'),member=client(second.mf,'192.0.2.84');
+ const ro=await owner.call('register','POST',registration('collision-owner',{adminCode:setupCode}));assert.equal(ro.status,200);
+ const rm=await member.call('register','POST',registration('collision-member',{email:ownerEmail}));assert.equal(rm.status,200);
+ await assert.rejects(second.db.prepare(ownerRecoveryStatement()).run(),/owner recovery conflict/i);
+ assert.equal((await second.db.prepare('SELECT id FROM users WHERE is_owner=1').first()).id,ro.data.me.id);
+ assert.equal((await second.db.prepare('SELECT COUNT(*) AS n FROM owner_recovery_jobs').first()).n,0);
 });

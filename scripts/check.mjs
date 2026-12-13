@@ -22,5 +22,7 @@ try {
  execFileSync(process.execPath,['--check','src/mail.js']);
  execFileSync(process.execPath,['--check','src/study.js']);
  execFileSync(process.execPath,['--check','src/community.js']);
+ execFileSync(process.execPath,['--check','src/private.js']);
+ execFileSync(process.execPath,['--check','scripts/restore-owner.mjs']);
  console.log(`HTML and server syntax valid; ${Object.keys(branches).length} branches preserved.`);
 } finally { rmSync(dir,{recursive:true,force:true}); }
