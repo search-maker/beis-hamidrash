@@ -1,5 +1,6 @@
 import { checkMail, sendAccountLink, queuedMail, flushMail } from './mail.js';
 import { studyRoutes, studyApi, branchMeta, topicMeta, queueStudyMail } from './study.js';
+import { commentVisible } from './community.js';
 
 const SESSION_SECONDS = 7 * 86400;
 const ITERATIONS = 100000; // Workers Web Crypto supports up to 100,000 PBKDF2 iterations.
@@ -265,9 +266,9 @@ async function api(req, env) {
   if (path === 'branch') {
     const admin=user?.role==='admin'&&user.status==='approved', bid=await branchId(url.searchParams.get('id'),db,admin);
     const positions=await db.prepare('SELECT p.*,u.display_name FROM positions p JOIN users u ON u.id=p.user_id WHERE p.branch_id=? AND (?=1 OR p.hidden=0) ORDER BY p.created_at LIMIT 500').bind(bid,admin?1:0).all();
-    const comments=await db.prepare('SELECT c.*,u.display_name FROM comments c JOIN users u ON u.id=c.user_id LEFT JOIN positions p ON p.id=c.target_id WHERE c.branch_id=? AND (?=1 OR (c.hidden=0 AND (c.target_id IS NULL OR p.hidden=0))) ORDER BY c.created_at DESC LIMIT 500').bind(bid,admin?1:0).all();
+    const comments=await db.prepare('SELECT c.*,u.display_name FROM comments c JOIN users u ON u.id=c.user_id LEFT JOIN positions p ON p.id=c.target_id WHERE c.branch_id=? AND (?=1 OR ('+commentVisible('c','p')+')) ORDER BY c.created_at DESC LIMIT 500').bind(bid,admin?1:0).all();
     const e=await db.prepare('SELECT * FROM editorials WHERE branch_id=?').bind(bid).first();
-    return json({positions:positions.results.map(positionView),comments:comments.results.reverse().map(c=>({id:c.id,userId:c.user_id,name:c.display_name,targetId:c.target_id,text:c.text,hidden:!!c.hidden,createdAt:c.created_at,updatedAt:c.updated_at||c.created_at})),editorial:e?{summary:e.summary,agreements:JSON.parse(e.agreements),questions:JSON.parse(e.questions),status:e.status}:null});
+    return json({positions:positions.results.map(positionView),comments:comments.results.reverse().map(c=>({id:c.id,userId:c.user_id,name:c.display_name,targetId:c.target_id,replyTo:c.reply_to,quotation:c.quotation||'',text:c.text,hidden:!!c.hidden,createdAt:c.created_at,updatedAt:c.updated_at||c.created_at})),editorial:e?{summary:e.summary,agreements:JSON.parse(e.agreements),questions:JSON.parse(e.questions),status:e.status}:null});
   }
   if (path === 'position') {
     requireUser(user,false,true);
@@ -295,12 +296,23 @@ async function api(req, env) {
   }
   if (path === 'comment') {
     requireUser(user,false,true);
-    const bid=await branchId(d.branchId,db), value=text(d,'text',6000,true), target=d.targetId??null;
-    if (target !== null) {
-      if (typeof target!=='string') fail(400,'מזהה עמדה אינו תקין.');
-      if (!await db.prepare('SELECT id FROM positions WHERE id=? AND branch_id=? AND hidden=0').bind(target,bid).first()) fail(404,'העמדה לתגובה לא נמצאה.');
+    const bid=await branchId(d.branchId,db), value=text(d,'text',6000,true), quotation=text(d,'quotation',4000);
+    let target=d.targetId??null,reply=null,parent=null;
+    if(d.replyTo!=null){
+      if(typeof d.replyTo!=='string'||d.replyTo.length>80)fail(400,'מזהה תגובה אינו תקין.');
+      reply=await db.prepare('SELECT c.* FROM comments c LEFT JOIN positions p ON p.id=c.target_id WHERE c.id=? AND c.branch_id=? AND '+commentVisible('c','p')).bind(d.replyTo,bid).first();
+      if(!reply)fail(404,'התגובה לא נמצאה.');
+      if(reply.ancestry.split('/').filter(Boolean).length>=8)fail(400,'הגעתם לעומק ההשבות המרבי.');
+      target=reply.target_id;
     }
-    await db.prepare('INSERT INTO comments(id,branch_id,user_id,target_id,text,created_at,updated_at) VALUES(?,?,?,?,?,?,?)').bind(id(),bid,user.id,target,value,now(),now()).run();
+    if(target!==null){
+      if(typeof target!=='string')fail(400,'מזהה עמדה אינו תקין.');
+      parent=await db.prepare('SELECT * FROM positions WHERE id=? AND branch_id=? AND hidden=0').bind(target,bid).first();
+      if(!parent)fail(404,'העמדה לתגובה לא נמצאה.');
+    }
+    if(quotation&&!(reply?[reply.text]:parent?[parent.thesis,parent.evidence,parent.rebuttal]:[]).some(x=>typeof x==='string'&&x.includes(quotation)))fail(400,'הציטוט אינו קטע מדויק של הדברים הנידונים.');
+    const at=now();
+    await db.prepare('INSERT INTO comments(id,branch_id,user_id,target_id,text,created_at,updated_at,reply_to,quotation,ancestry) VALUES(?,?,?,?,?,?,?,?,?,?)').bind(id(),bid,user.id,target,value,at,at,reply?.id||null,quotation,reply?reply.ancestry+reply.id+'/':'/').run();
     return json({ok:true});
   }
   if (path === 'proposal') {

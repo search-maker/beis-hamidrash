@@ -53,3 +53,21 @@ BEGIN
  INSERT OR IGNORE INTO study_watches(user_id,topic_id,level,email,since_id,read_id,email_cursor)
  VALUES(NEW.created_by,NEW.topic_id,3,0,COALESCE((SELECT MAX(id) FROM study_events),0),COALESCE((SELECT MAX(id) FROM study_events),0),COALESCE((SELECT MAX(id) FROM study_events),0));
 END;
+
+-- Ordinary branch discussions may also cite a precise excerpt and reply to a comment.
+ALTER TABLE comments ADD COLUMN reply_to TEXT REFERENCES comments(id);
+ALTER TABLE comments ADD COLUMN quotation TEXT NOT NULL DEFAULT '';
+ALTER TABLE comments ADD COLUMN ancestry TEXT NOT NULL DEFAULT '/';
+CREATE INDEX study_comment_reply ON comments(reply_to);
+DROP TRIGGER study_comment_insert;
+DROP TRIGGER study_comment_update;
+CREATE TRIGGER study_comment_insert AFTER INSERT ON comments
+BEGIN
+ INSERT INTO study_events(node_id,topic_id,entity_type,entity_id,actor_id,author_id,target_user_id,action,after_json,created_at)
+ SELECT NEW.branch_id,n.topic_id,'comment',NEW.id,COALESCE(NEW.edited_by,NEW.user_id),NEW.user_id,COALESCE((SELECT user_id FROM comments WHERE id=NEW.reply_to),(SELECT user_id FROM positions WHERE id=NEW.target_id)),'create',json_object('text',NEW.text,'target_id',NEW.target_id,'reply_to',NEW.reply_to,'quotation',NEW.quotation,'hidden',NEW.hidden,'updated_at',NEW.updated_at),NEW.created_at FROM study_nodes n WHERE n.id=NEW.branch_id;
+END;
+CREATE TRIGGER study_comment_update AFTER UPDATE OF text,hidden ON comments WHEN OLD.text IS NOT NEW.text OR OLD.hidden IS NOT NEW.hidden
+BEGIN
+ INSERT INTO study_events(node_id,topic_id,entity_type,entity_id,actor_id,author_id,target_user_id,action,before_json,after_json,created_at)
+ SELECT NEW.branch_id,n.topic_id,'comment',NEW.id,COALESCE(NEW.edited_by,NEW.user_id),NEW.user_id,COALESCE((SELECT user_id FROM comments WHERE id=NEW.reply_to),(SELECT user_id FROM positions WHERE id=NEW.target_id)),CASE WHEN OLD.hidden=0 AND NEW.hidden=1 THEN 'hide' WHEN OLD.hidden=1 AND NEW.hidden=0 THEN 'restore' ELSE 'edit' END,json_object('text',OLD.text,'target_id',OLD.target_id,'reply_to',OLD.reply_to,'quotation',OLD.quotation,'hidden',OLD.hidden,'updated_at',OLD.updated_at),json_object('text',NEW.text,'target_id',NEW.target_id,'reply_to',NEW.reply_to,'quotation',NEW.quotation,'hidden',NEW.hidden,'updated_at',NEW.updated_at),NEW.updated_at FROM study_nodes n WHERE n.id=NEW.branch_id;
+END;

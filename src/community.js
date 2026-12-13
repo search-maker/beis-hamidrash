@@ -8,6 +8,7 @@ const all=(db,s,...a)=>db.prepare(s).bind(...a).all().then(r=>r.results);
 const first=(db,s,...a)=>db.prepare(s).bind(...a).first();
 const stamp=old=>new Date(Math.max(Date.now(),Date.parse(old||'1970-01-01')+1)).toISOString();
 const active=n=>n+".archived=0 AND NOT EXISTS(SELECT 1 FROM study_nodes a WHERE a.id IN ("+n+".parent_id,"+n+".topic_id) AND a.archived=1)";
+export const commentVisible=(c,p)=>c+".hidden=0 AND ("+c+".target_id IS NULL OR "+p+".hidden=0) AND NOT EXISTS(SELECT 1 FROM comments anc WHERE anc.branch_id="+c+".branch_id AND anc.hidden=1 AND instr("+c+".ancestry,'/'||anc.id||'/')>0)";
 export const proofVisible=(p,r,n)=>p+".hidden=0 AND "+r+".archived=0 AND "+active(n)+" AND EXISTS(SELECT 1 FROM json_each("+r+".payload,'$.branches') j WHERE j.value="+p+".branch_id) AND NOT EXISTS(SELECT 1 FROM study_proof_posts a WHERE a.resource_id="+p+".resource_id AND a.hidden=1 AND instr("+p+".ancestry,'/'||a.id||'/')>0)";
 export const proofView=p=>({id:p.id,resourceId:p.resource_id,branchId:p.branch_id,userId:p.user_id,name:p.display_name,resourceTitle:p.resource_payload?JSON.parse(p.resource_payload).title:null,parentId:p.parent_id,kind:p.kind,body:p.body,quotation:p.quotation,targetUserId:p.target_user_id,hidden:!!p.hidden,createdAt:p.created_at,updatedAt:p.updated_at,depth:p.depth});
 const bounded=(x,max)=>typeof x==='string'&&x.length<=max;
@@ -45,8 +46,8 @@ export async function communityApi(path,{db,user,d,url,h,admin,readNode,topicMet
   const n=await readNode(db,p?.branch_id||d.branchId,'branch',fail);
   if(n.topic_id!==r.topic_id||!JSON.parse(r.payload).branches.includes(n.id))fail(400,'הראיה אינה שייכת לענף.');
   const body=text(d,'body',12000,true),kind=choice(d.kind,['support','objection','answer','question','clarification']),quotation=text(d,'quotation',4000);
-  const target=p?.user_id||(d.targetUserId?text(d,'targetUserId',80,true):r.created_by||null);
-  if(target&&!await first(db,"SELECT id FROM users WHERE id=? AND status='approved'",target))fail(400,'הנמען אינו פעיל.');
+  let target=p?.user_id||(d.targetUserId?text(d,'targetUserId',80,true):r.created_by||null);
+  if(target&&!await first(db,"SELECT id FROM users WHERE id=? AND status='approved'",target)){if(!p&&d.targetUserId)fail(400,'הנמען אינו פעיל.');target=null;}
   // A quotation is an excerpt of the exact parent text or source card, not a fabricated quote.
   if(quotation){const rp=JSON.parse(r.payload);if(!(p?p.body.includes(quotation):[rp.claim,rp.reply,rp.quotation].some(x=>typeof x==='string'&&x.includes(quotation))))fail(400,'הציטוט אינו קטע מדויק של הדברים הנידונים.');}
   const rid=id(),at=stamp();
@@ -139,7 +140,7 @@ export async function communityApi(path,{db,user,d,url,h,admin,readNode,topicMet
    all(db,"SELECT n.id,n.topic_id,n.kind,json_extract(n.payload,'$.title') AS title,substr(COALESCE(json_extract(n.payload,'$.summary'),json_extract(n.payload,'$.intro'),json_extract(n.payload,'$.title')),1,400) AS excerpt FROM study_nodes n WHERE "+scopes('n')+" AND "+like('n.payload')+" ORDER BY n.rank LIMIT 25",tid,tid,query),
    all(db,"SELECT r.id,r.topic_id,json_extract(r.payload,'$.title') AS title,json_extract(r.payload,'$.source') AS excerpt FROM study_resources r JOIN study_nodes n ON n.id=r.topic_id WHERE r.kind='evidence' AND r.archived=0 AND "+scopes('n')+" AND "+like('r.payload')+" ORDER BY r.rank LIMIT 25",tid,tid,query),
    all(db,"SELECT p.id,n.topic_id,p.branch_id,u.display_name AS name,substr(p.thesis,1,300) AS excerpt FROM positions p JOIN study_nodes n ON n.id=p.branch_id JOIN users u ON u.id=p.user_id WHERE p.hidden=0 AND "+scopes('n')+" AND "+like("p.thesis||' '||p.evidence||' '||p.rebuttal||' '||p.sources||' '||u.display_name")+" ORDER BY p.updated_at DESC LIMIT 25",tid,tid,query),
-   all(db,"SELECT c.id,n.topic_id,c.branch_id,u.display_name AS name,substr(c.text,1,300) AS excerpt FROM comments c JOIN study_nodes n ON n.id=c.branch_id JOIN users u ON u.id=c.user_id LEFT JOIN positions p ON p.id=c.target_id WHERE c.hidden=0 AND (c.target_id IS NULL OR p.hidden=0) AND "+scopes('n')+" AND "+like("c.text||' '||u.display_name")+" ORDER BY c.created_at DESC LIMIT 25",tid,tid,query),
+   all(db,"SELECT c.id,n.topic_id,c.branch_id,u.display_name AS name,substr(c.text,1,300) AS excerpt FROM comments c JOIN study_nodes n ON n.id=c.branch_id JOIN users u ON u.id=c.user_id LEFT JOIN positions p ON p.id=c.target_id WHERE "+commentVisible('c','p')+" AND "+scopes('n')+" AND "+like("c.text||' '||u.display_name")+" ORDER BY c.created_at DESC LIMIT 25",tid,tid,query),
    all(db,"SELECT s.id,n.topic_id,u.display_name AS name,substr(s.body,1,300) AS excerpt FROM study_summaries s JOIN study_nodes n ON n.id=s.topic_id JOIN users u ON u.id=s.user_id WHERE s.hidden=0 AND "+scopes('n')+" AND "+like("s.body||' '||u.display_name")+" ORDER BY s.updated_at DESC LIMIT 25",tid,tid,query),
    all(db,"SELECT pp.id,pn.topic_id,pp.branch_id,pp.resource_id,u.display_name AS name,substr(pp.body,1,300) AS excerpt FROM study_proof_posts pp JOIN study_resources pr ON pr.id=pp.resource_id JOIN study_nodes pn ON pn.id=pp.branch_id JOIN users u ON u.id=pp.user_id WHERE "+proofVisible('pp','pr','pn')+" AND (? IS NULL OR pn.topic_id=?) AND "+like("pp.body||' '||pp.quotation||' '||u.display_name")+" ORDER BY pp.updated_at DESC LIMIT 25",tid,tid,query)
   ]);

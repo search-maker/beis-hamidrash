@@ -1,5 +1,5 @@
 import { checkMail } from './mail.js';
-import { communityRoutes, communityApi, proofVisible, proofView } from './community.js';
+import { communityRoutes, communityApi, proofVisible, proofView, commentVisible } from './community.js';
 
 export const studyRoutes = {
  ...communityRoutes,
@@ -10,7 +10,7 @@ export const studyRoutes = {
 const all=(db,s,...a)=>db.prepare(s).bind(...a).all().then(r=>r.results);
 const first=(db,s,...a)=>db.prepare(s).bind(...a).first();
 const active=n=>n+".archived=0 AND NOT EXISTS(SELECT 1 FROM study_nodes anc WHERE anc.id IN ("+n+".parent_id,"+n+".topic_id) AND anc.archived=1)";
-const publicEvent="("+active("n")+") AND (e.entity_type<>'proof' OR EXISTS(SELECT 1 FROM study_proof_posts pp JOIN study_resources pr ON pr.id=pp.resource_id JOIN study_nodes pn ON pn.id=pp.branch_id WHERE pp.id=e.entity_id AND "+proofVisible('pp','pr','pn')+")) AND (e.entity_type<>\'resource\' OR EXISTS(SELECT 1 FROM study_resources r WHERE r.id=e.entity_id AND r.archived=0)) AND (e.entity_type NOT IN ('position','comment','summary') OR (e.entity_type='position' AND EXISTS(SELECT 1 FROM positions p WHERE p.id=e.entity_id AND p.hidden=0)) OR (e.entity_type='summary' AND EXISTS(SELECT 1 FROM study_summaries s WHERE s.id=e.entity_id AND s.hidden=0)) OR (e.entity_type='comment' AND EXISTS(SELECT 1 FROM comments c LEFT JOIN positions p ON p.id=c.target_id WHERE c.id=e.entity_id AND c.hidden=0 AND (c.target_id IS NULL OR p.hidden=0))))";
+const publicEvent="("+active("n")+") AND (e.entity_type<>'proof' OR EXISTS(SELECT 1 FROM study_proof_posts pp JOIN study_resources pr ON pr.id=pp.resource_id JOIN study_nodes pn ON pn.id=pp.branch_id WHERE pp.id=e.entity_id AND "+proofVisible('pp','pr','pn')+")) AND (e.entity_type<>\'resource\' OR EXISTS(SELECT 1 FROM study_resources r WHERE r.id=e.entity_id AND r.archived=0)) AND (e.entity_type NOT IN ('position','comment','summary') OR (e.entity_type='position' AND EXISTS(SELECT 1 FROM positions p WHERE p.id=e.entity_id AND p.hidden=0)) OR (e.entity_type='summary' AND EXISTS(SELECT 1 FROM study_summaries s WHERE s.id=e.entity_id AND s.hidden=0)) OR (e.entity_type='comment' AND EXISTS(SELECT 1 FROM comments c LEFT JOIN positions p ON p.id=c.target_id WHERE c.id=e.entity_id AND "+commentVisible('c','p')+")))";
 const qualifying="(w.level=3 OR (w.level=2 AND e.action IN ('create','restore')) OR (w.level>=1 AND (e.target_user_id=w.user_id OR e.author_id=w.user_id)))";
 const eventVisible="(("+publicEvent+") OR (("+active("n")+") AND e.author_id=w.user_id))";
 const eventSelect="SELECT e.id,e.node_id,e.topic_id,e.entity_type,e.entity_id,e.action,e.created_at,actor.display_name AS actor,n.kind,n.payload FROM study_events e JOIN study_nodes n ON n.id=e.node_id LEFT JOIN users actor ON actor.id=e.actor_id ";
@@ -29,7 +29,7 @@ export async function topicMeta(db,id,fail,includeArchived=false) {
 }
 const summaryView=s=>({id:s.id,userId:s.user_id,name:s.display_name,body:s.body,refs:JSON.parse(s.refs),hidden:!!s.hidden,updatedAt:s.updated_at});
 const posView=p=>({id:p.id,userId:p.user_id,name:p.display_name,branchId:p.branch_id,side:p.side,thesis:p.thesis,evidence:p.evidence,rebuttal:p.rebuttal,sources:JSON.parse(p.sources),status:p.status,updatedAt:p.updated_at});
-const commentView=c=>({id:c.id,userId:c.user_id,name:c.display_name,branchId:c.branch_id,text:c.text,targetId:c.target_id,createdAt:c.created_at,updatedAt:c.updated_at});
+const commentView=c=>({id:c.id,userId:c.user_id,name:c.display_name,branchId:c.branch_id,text:c.text,targetId:c.target_id,replyTo:c.reply_to,quotation:c.quotation||'',createdAt:c.created_at,updatedAt:c.updated_at});
 const stamp=(old)=>new Date(Math.max(Date.now(),Date.parse(old||'1970-01-01')+1)).toISOString();
 const maxEvent=async db=>(await first(db,'SELECT COALESCE(MAX(id),0) AS id FROM study_events')).id;
 const entityTables={position:'positions',comment:'comments',summary:'study_summaries'};
@@ -176,7 +176,7 @@ export async function studyApi(path,{db,user,d,url,env,h}) {
  }
  if(path==='study/compare'){
   const t=await getTopic();
-  const users=await all(db,"SELECT DISTINCT u.id,u.display_name AS name FROM users u JOIN (SELECT p.user_id FROM positions p JOIN study_nodes n ON n.id=p.branch_id WHERE n.topic_id=? AND p.hidden=0 AND "+active('n')+" UNION SELECT c.user_id FROM comments c JOIN study_nodes n ON n.id=c.branch_id LEFT JOIN positions p ON p.id=c.target_id WHERE n.topic_id=? AND c.hidden=0 AND (c.target_id IS NULL OR p.hidden=0) AND "+active('n')+" UNION SELECT user_id FROM study_summaries WHERE topic_id=? AND hidden=0 UNION SELECT pp.user_id FROM study_proof_posts pp JOIN study_resources pr ON pr.id=pp.resource_id JOIN study_nodes pn ON pn.id=pp.branch_id WHERE pn.topic_id=? AND "+proofVisible('pp','pr','pn')+" UNION SELECT n.created_by FROM study_nodes n WHERE n.topic_id=? AND "+active('n')+" UNION SELECT r.created_by FROM study_resources r WHERE r.topic_id=? AND r.archived=0) a ON a.user_id=u.id ORDER BY u.display_name,u.id",t.id,t.id,t.id,t.id,t.id,t.id);
+  const users=await all(db,"SELECT DISTINCT u.id,u.display_name AS name FROM users u JOIN (SELECT p.user_id FROM positions p JOIN study_nodes n ON n.id=p.branch_id WHERE n.topic_id=? AND p.hidden=0 AND "+active('n')+" UNION SELECT c.user_id FROM comments c JOIN study_nodes n ON n.id=c.branch_id LEFT JOIN positions p ON p.id=c.target_id WHERE n.topic_id=? AND "+commentVisible('c','p')+" AND "+active('n')+" UNION SELECT user_id FROM study_summaries WHERE topic_id=? AND hidden=0 UNION SELECT pp.user_id FROM study_proof_posts pp JOIN study_resources pr ON pr.id=pp.resource_id JOIN study_nodes pn ON pn.id=pp.branch_id WHERE pn.topic_id=? AND "+proofVisible('pp','pr','pn')+" UNION SELECT n.created_by FROM study_nodes n WHERE n.topic_id=? AND "+active('n')+" UNION SELECT r.created_by FROM study_resources r WHERE r.topic_id=? AND r.archived=0) a ON a.user_id=u.id ORDER BY u.display_name,u.id",t.id,t.id,t.id,t.id,t.id,t.id);
   const selected=[...new Set((q('users')||'').split(',').filter(Boolean))];
   if(selected.length===0)return json({users});
   if(selected.length<1||selected.length>6||selected.some(x=>!users.some(u=>u.id===x)))fail(400,'בחרו משתתף אחד עד שישה.');
@@ -187,7 +187,7 @@ export async function studyApi(path,{db,user,d,url,env,h}) {
   const args=n?[t.id,n.id,...selected]:[t.id,...selected];
   const [ps,cs,ss,proofs,nodes,resources]=await Promise.all([
    all(db,'SELECT p.*,u.display_name FROM positions p JOIN study_nodes n ON n.id=p.branch_id JOIN users u ON u.id=p.user_id WHERE '+scope+' AND p.hidden=0 AND p.user_id IN ('+placeholders+') ORDER BY p.created_at,p.id LIMIT 2001',...args),
-   all(db,'SELECT c.*,u.display_name FROM comments c JOIN study_nodes n ON n.id=c.branch_id JOIN users u ON u.id=c.user_id LEFT JOIN positions p ON p.id=c.target_id WHERE '+scope+' AND c.hidden=0 AND (c.target_id IS NULL OR p.hidden=0) AND c.user_id IN ('+placeholders+') ORDER BY c.created_at,c.id LIMIT 2001',...args),
+   all(db,'SELECT c.*,u.display_name FROM comments c JOIN study_nodes n ON n.id=c.branch_id JOIN users u ON u.id=c.user_id LEFT JOIN positions p ON p.id=c.target_id WHERE '+scope+' AND '+commentVisible('c','p')+' AND c.user_id IN ('+placeholders+') ORDER BY c.created_at,c.id LIMIT 2001',...args),
    all(db,'SELECT s.*,u.display_name FROM study_summaries s JOIN users u ON u.id=s.user_id WHERE s.topic_id=? AND s.hidden=0 AND s.user_id IN ('+placeholders+')',t.id,...selected),
    all(db,'SELECT pp.*,u.display_name,pr.payload AS resource_payload FROM study_proof_posts pp JOIN study_resources pr ON pr.id=pp.resource_id JOIN study_nodes n ON n.id=pp.branch_id JOIN users u ON u.id=pp.user_id WHERE '+scope+' AND '+proofVisible('pp','pr','n')+' AND pp.user_id IN ('+placeholders+') ORDER BY pp.created_at,pp.id LIMIT 2001',...args),
    all(db,'SELECT n.*,u.display_name AS creator FROM study_nodes n LEFT JOIN users u ON u.id=n.created_by WHERE '+scope+' AND n.created_by IN ('+placeholders+') ORDER BY n.rank LIMIT 2001',...args),
@@ -202,6 +202,7 @@ export async function studyApi(path,{db,user,d,url,env,h}) {
   if(!old)fail(404,'הפריט לא נמצא.');
   await readNode(db,old.branch_id||old.topic_id,null,fail,admin);
   if(!admin&&(old.user_id!==user.id||old.hidden||type==='position'))fail(403,'אין הרשאת עריכה.');
+  if(type==='comment'&&!admin&&!await first(db,'SELECT c.id FROM comments c LEFT JOIN positions p ON p.id=c.target_id WHERE c.id=? AND '+commentVisible('c','p'),old.id))fail(404,'התגובה אינה גלויה.');
   const at=stamp(old.updated_at||old.created_at);
   let sets,args;
   if(d.hidden!==undefined){
@@ -230,7 +231,7 @@ export async function studyApi(path,{db,user,d,url,env,h}) {
    const item=await first(db,'SELECT * FROM '+entityTables[type]+' WHERE id=?',eid);
    if(!item||(!admin&&item.hidden))fail(404,'הפריט לא נמצא.');
    await readNode(db,item.branch_id||item.topic_id,null,fail,admin);
-   if(type==='comment'&&!admin&&item.target_id&&!await first(db,'SELECT id FROM positions WHERE id=? AND hidden=0',item.target_id))fail(404,'הפריט לא נמצא.');
+   if(type==='comment'&&!admin&&!await first(db,'SELECT c.id FROM comments c LEFT JOIN positions p ON p.id=c.target_id WHERE c.id=? AND '+commentVisible('c','p'),item.id))fail(404,'הפריט לא נמצא.');
   }
   const before=safeNumber(q('before')??Number.MAX_SAFE_INTEGER,Number.MAX_SAFE_INTEGER,1,Number.MAX_SAFE_INTEGER);
   const rows=await all(db,"SELECT e.*,u.display_name AS actor FROM study_events e LEFT JOIN users u ON u.id=e.actor_id WHERE entity_type=? AND entity_id=? AND e.id<? "+(admin?"":" AND action NOT IN ('hide','restore') AND e.id>COALESCE((SELECT MAX(x.id) FROM study_events x WHERE x.entity_type=e.entity_type AND x.entity_id=e.entity_id AND x.action IN ('hide','restore')),0)")+" ORDER BY e.id DESC LIMIT 51",type,eid,before);
