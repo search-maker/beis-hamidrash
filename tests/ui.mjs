@@ -72,7 +72,7 @@ try{
  await member.locator('#account').click();await member.locator('#checkAccount').click();
  await member.locator('#editProfile').click();await expect(member.locator('#profileForm [name=name]')).toHaveCount(0);await expect(member.locator('#profileForm')).toContainText('לא ניתן לשנות את הכינוי');await member.locator('[name=currentPassword]').fill(pass);
  await member.locator('#profileForm [type=submit]').click();await expect(member.locator('#account')).toHaveText('משתתף הבדיקה');await member.locator('#close').click();
- await member.locator('#write').click();await member.locator('[name=thesis]').fill('עמדה שנכתבה לאחר אישור המנהל');await member.locator('#posForm [type=submit]').click();
+ await member.locator('#write').click();await member.locator('[name=thesis]').fill('עמדה שנכתבה לאחר אישור המנהל');await expect(member.locator('#posForm .draft-state')).toContainText('הטיוטה נשמרה בחשבונך.');await member.locator('#close').click();await member.locator('#write').click();await expect(member.locator('#posForm .draft-state')).toContainText('קיימת טיוטה שמורה');member.once('dialog',d=>d.accept());await member.locator('#posForm [data-load-draft]').click();await expect(member.locator('[name=thesis]')).toHaveValue('עמדה שנכתבה לאחר אישור המנהל');await member.locator('#posForm [type=submit]').click();
  await expect(member.locator('.post.mine')).toContainText('עמדה שנכתבה לאחר אישור המנהל');
  await member.locator('#commentForm [name=text]').fill('תגובה מממשק הטלפון');await member.locator('#commentForm [type=submit]').click();await expect(member.locator('.comment').last()).toContainText('תגובה מממשק הטלפון');
  assert.equal(await member.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
@@ -84,6 +84,7 @@ try{
  await owner.locator('#refresh').click();await expect(owner.locator('#main')).toContainText('עמדה שנכתבה לאחר אישור המנהל');
 
  await expect(owner.locator('#search')).toHaveAttribute('placeholder','חיפוש בכל הסוגיות, למשל: הכסיף, דומה לדג…');
+ await owner.locator('#search').fill('עמדה שנכתבה לאחר אישור המנהל');await owner.locator('#advancedSearch').click();await owner.locator('#advancedSearchForm [name=type]').selectOption('position');await owner.locator('#advancedSearchForm [type=submit]').click();await expect(owner.locator('#advancedResults')).toContainText('משתתף הבדיקה');await owner.locator('#advancedResults [data-result]').first().click();await expect(owner.locator('.focused-content')).toContainText('עמדה שנכתבה לאחר אישור המנהל');await owner.locator('#allBranchAuthors').click();await expect(owner.locator('#allBranchAuthors')).toHaveCount(0);
  await expect(owner.locator('[data-author-message]').filter({hasText:'עמדה שנכתבה לאחר אישור המנהל'})).toHaveCount(1);
  await expect(owner.locator('[data-author-message]').filter({hasText:'עמדה שנכתבה לאחר אישור המנהל'})).toContainText('תגובה מממשק הטלפון');
  await owner.locator('[data-author-message]').filter({hasText:'עמדה שנכתבה לאחר אישור המנהל'}).locator('.posthead [data-author-id]').click();
