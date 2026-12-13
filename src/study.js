@@ -88,13 +88,23 @@ export async function studyApi(path,{db,user,d,url,env,h}) {
    payload.related=[...new Set(p.related)].filter(x=>x!==nid);
   }
   const packed=JSON.stringify(payload);
-  if(packed.length>55000)fail(413,'התוכן גדול מדי.');
+  if(new TextEncoder().encode(packed).length>55000)fail(413,'התוכן גדול מדי.');
   if(existing){
    const r=await db.prepare("UPDATE study_nodes SET parent_id=?,rank=?,payload=?,archived=?,updated_at=?,edited_by=? WHERE id=? AND updated_at=? AND (kind<>'topic' OR ?=0 OR EXISTS(SELECT 1 FROM study_nodes x WHERE x.kind='topic' AND x.id<>study_nodes.id AND x.archived=0))").bind(parent?.id||null,d.rank,packed,d.archived?1:0,stamp(existing.updated_at),user.id,nid,d.expectedUpdatedAt,d.archived?1:0).run();
    if(!r.meta.changes)fail(409,'הפריט השתנה או שהוא הסוגיה האחרונה. רעננו לפני שמירה.');
   } else {
    if(d.archived)fail(400,'יש ליצור פריט גלוי תחילה.');
-   await db.prepare('INSERT INTO study_nodes(id,kind,parent_id,topic_id,rank,payload,updated_at,edited_by,created_by) VALUES(?,?,?,?,?,?,?,?,?)').bind(nid,kind,parent?.id||null,tid,d.rank,packed,stamp(),user.id,user.id).run();
+   const at=stamp(),insert=(nid,k,par,rank,p)=>db.prepare('INSERT INTO study_nodes(id,kind,parent_id,topic_id,rank,payload,updated_at,edited_by,created_by) VALUES(?,?,?,?,?,?,?,?,?)').bind(nid,k,par,tid,rank,JSON.stringify(p),at,user.id,user.id);
+   const ops=[insert(nid,kind,parent?.id||null,d.rank,payload)];
+   if(kind==='topic'&&d.initialChapter){
+    const ch=d.initialChapter,cid=id(),title=text(ch,'title',200,true);
+    ops.push(insert(cid,'chapter',nid,0,{title,intro:text(ch,'intro',8000),secondary:false}));
+    if(ch.firstBranch){
+     const b=ch.firstBranch,bid=id(),title=text(b,'title',200,true);
+     ops.push(insert(bid,'branch',cid,0,{title,shortTitle:title,subtitle:'',summary:text(b,'summary',8000,true),editorNote:'',status:'open',agreements:[],questions:[],arguments:[],references:[],related:[],sides:{pro:'צד א׳',con:'צד ב׳',other:'צד נוסף'}}));
+    }
+   }
+   await db.batch(ops);
   }
   return json({ok:true,id:nid});
  }
@@ -125,6 +135,10 @@ export async function studyApi(path,{db,user,d,url,env,h}) {
     if(!r||typeof r!=='object'||!Array.isArray(r.cells)||r.cells.length>20||!branchIds.has(r.core))fail(400,'שורה או קישור במפה אינם תקינים.');
     return {key:'method-'+i,model:text(r,'model',200,true),explain:text(r,'explain',8000),question:text(r,'question',8000),core:r.core,cells:r.cells.map(c=>{if(!c||!branchIds.has(c.id))fail(400,'ענף במפה אינו תקין.');return {id:c.id,label:text(c,'label',200,true)}})};
    })};
+  }
+  if(old&&kind==='evidence'&&!admin){
+   const used=await all(db,'SELECT DISTINCT branch_id FROM study_proof_posts WHERE resource_id=?',old.id);
+   if(used.some(x=>!payload.branches.includes(x.branch_id)))fail(400,'אי אפשר להסיר הפניה לענף שכבר נכתב בו פלפול.');
   }
   const packed=JSON.stringify(payload);
   if(new TextEncoder().encode(packed).length>55000)fail(413,'התוכן גדול מדי.');
@@ -162,7 +176,7 @@ export async function studyApi(path,{db,user,d,url,env,h}) {
  }
  if(path==='study/compare'){
   const t=await getTopic();
-  const users=await all(db,"SELECT DISTINCT u.id,u.display_name AS name FROM users u JOIN (SELECT p.user_id FROM positions p JOIN study_nodes n ON n.id=p.branch_id WHERE n.topic_id=? AND p.hidden=0 AND "+active('n')+" UNION SELECT c.user_id FROM comments c JOIN study_nodes n ON n.id=c.branch_id LEFT JOIN positions p ON p.id=c.target_id WHERE n.topic_id=? AND c.hidden=0 AND (c.target_id IS NULL OR p.hidden=0) AND "+active('n')+" UNION SELECT user_id FROM study_summaries WHERE topic_id=? AND hidden=0 UNION SELECT pp.user_id FROM study_proof_posts pp JOIN study_resources pr ON pr.id=pp.resource_id JOIN study_nodes pn ON pn.id=pp.branch_id WHERE pn.topic_id=? AND "+proofVisible('pp','pr','pn')+") a ON a.user_id=u.id ORDER BY u.display_name,u.id",t.id,t.id,t.id,t.id);
+  const users=await all(db,"SELECT DISTINCT u.id,u.display_name AS name FROM users u JOIN (SELECT p.user_id FROM positions p JOIN study_nodes n ON n.id=p.branch_id WHERE n.topic_id=? AND p.hidden=0 AND "+active('n')+" UNION SELECT c.user_id FROM comments c JOIN study_nodes n ON n.id=c.branch_id LEFT JOIN positions p ON p.id=c.target_id WHERE n.topic_id=? AND c.hidden=0 AND (c.target_id IS NULL OR p.hidden=0) AND "+active('n')+" UNION SELECT user_id FROM study_summaries WHERE topic_id=? AND hidden=0 UNION SELECT pp.user_id FROM study_proof_posts pp JOIN study_resources pr ON pr.id=pp.resource_id JOIN study_nodes pn ON pn.id=pp.branch_id WHERE pn.topic_id=? AND "+proofVisible('pp','pr','pn')+" UNION SELECT n.created_by FROM study_nodes n WHERE n.topic_id=? AND "+active('n')+" UNION SELECT r.created_by FROM study_resources r WHERE r.topic_id=? AND r.archived=0) a ON a.user_id=u.id ORDER BY u.display_name,u.id",t.id,t.id,t.id,t.id,t.id,t.id);
   const selected=[...new Set((q('users')||'').split(',').filter(Boolean))];
   if(selected.length===0)return json({users});
   if(selected.length<1||selected.length>6||selected.some(x=>!users.some(u=>u.id===x)))fail(400,'בחרו משתתף אחד עד שישה.');
@@ -171,13 +185,15 @@ export async function studyApi(path,{db,user,d,url,env,h}) {
   const placeholders=selected.map(()=>'?').join(',');
   const scope="n.topic_id=? AND "+active('n')+(n?' AND n.id=?':'');
   const args=n?[t.id,n.id,...selected]:[t.id,...selected];
-  const [ps,cs,ss,proofs]=await Promise.all([
+  const [ps,cs,ss,proofs,nodes,resources]=await Promise.all([
    all(db,'SELECT p.*,u.display_name FROM positions p JOIN study_nodes n ON n.id=p.branch_id JOIN users u ON u.id=p.user_id WHERE '+scope+' AND p.hidden=0 AND p.user_id IN ('+placeholders+') ORDER BY p.created_at,p.id LIMIT 2001',...args),
    all(db,'SELECT c.*,u.display_name FROM comments c JOIN study_nodes n ON n.id=c.branch_id JOIN users u ON u.id=c.user_id LEFT JOIN positions p ON p.id=c.target_id WHERE '+scope+' AND c.hidden=0 AND (c.target_id IS NULL OR p.hidden=0) AND c.user_id IN ('+placeholders+') ORDER BY c.created_at,c.id LIMIT 2001',...args),
    all(db,'SELECT s.*,u.display_name FROM study_summaries s JOIN users u ON u.id=s.user_id WHERE s.topic_id=? AND s.hidden=0 AND s.user_id IN ('+placeholders+')',t.id,...selected),
-   all(db,'SELECT pp.*,u.display_name,pr.payload AS resource_payload FROM study_proof_posts pp JOIN study_resources pr ON pr.id=pp.resource_id JOIN study_nodes n ON n.id=pp.branch_id JOIN users u ON u.id=pp.user_id WHERE '+scope+' AND '+proofVisible('pp','pr','n')+' AND pp.user_id IN ('+placeholders+') ORDER BY pp.created_at,pp.id LIMIT 2001',...args)
+   all(db,'SELECT pp.*,u.display_name,pr.payload AS resource_payload FROM study_proof_posts pp JOIN study_resources pr ON pr.id=pp.resource_id JOIN study_nodes n ON n.id=pp.branch_id JOIN users u ON u.id=pp.user_id WHERE '+scope+' AND '+proofVisible('pp','pr','n')+' AND pp.user_id IN ('+placeholders+') ORDER BY pp.created_at,pp.id LIMIT 2001',...args),
+   all(db,'SELECT n.*,u.display_name AS creator FROM study_nodes n LEFT JOIN users u ON u.id=n.created_by WHERE '+scope+' AND n.created_by IN ('+placeholders+') ORDER BY n.rank LIMIT 2001',...args),
+   all(db,"SELECT r.*,u.display_name AS creator FROM study_resources r LEFT JOIN users u ON u.id=r.created_by WHERE r.topic_id=? AND r.archived=0 AND r.kind='evidence' AND r.created_by IN ("+placeholders+") ORDER BY r.rank LIMIT 2001",t.id,...selected)
   ]);
-  return json({users,positions:ps.slice(0,2000).map(posView),comments:cs.slice(0,2000).map(commentView),summaries:ss.map(summaryView),proofs:proofs.slice(0,2000).map(proofView),limited:ps.length>2000||cs.length>2000||proofs.length>2000});
+  return json({users,positions:ps.slice(0,2000).map(posView),comments:cs.slice(0,2000).map(commentView),summaries:ss.map(summaryView),proofs:proofs.slice(0,2000).map(proofView),authoredNodes:nodes.slice(0,2000).map(nodeView),authoredResources:resources.slice(0,2000).map(r=>({id:r.id,userId:r.created_by,payload:JSON.parse(r.payload)})),limited:[ps,cs,proofs,nodes,resources].some(x=>x.length>2000)});
  }
  if(path==='study/edit'){
   requireUser(user,false,true);

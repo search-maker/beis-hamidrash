@@ -29,7 +29,7 @@ export async function communityApi(path,{db,user,d,url,h,admin,readNode,topicMet
   const r=await resource(q('id'),admin);
   const offset=Number(q('offset')||0);if(!Number.isSafeInteger(offset)||offset<0||offset>1000000)fail(400,'ערך לא תקין.');
   const rows=await all(db,'SELECT pp.*,u.display_name FROM study_proof_posts pp JOIN study_resources pr ON pr.id=pp.resource_id JOIN study_nodes pn ON pn.id=pp.branch_id JOIN users u ON u.id=pp.user_id WHERE pp.resource_id=? '+(admin?'':'AND '+proofVisible('pp','pr','pn'))+' ORDER BY pp.created_at,pp.id LIMIT 101 OFFSET ?',r.id,offset);
-  const votes=await all(db,'SELECT v.verdict,u.display_name,u.id AS user_id FROM study_votes v JOIN users u ON u.id=v.user_id WHERE v.resource_id=? ORDER BY u.display_name,u.id LIMIT 501',r.id);
+  const votes=await all(db,'SELECT v.verdict,u.display_name,u.id AS user_id FROM study_votes v JOIN users u ON u.id=v.user_id WHERE v.resource_id=? AND v.resource_updated_at=? ORDER BY u.display_name,u.id LIMIT 501',r.id,r.updated_at);
   return json({replies:rows.slice(0,100).map(proofView),more:rows.length>100,votes:votes.slice(0,500).map(v=>({verdict:v.verdict,name:v.display_name,userId:v.user_id})),votesLimited:votes.length>500});
  }
  if(path==='community/people'){
@@ -70,7 +70,7 @@ export async function communityApi(path,{db,user,d,url,h,admin,readNode,topicMet
   requireUser(user,false,true);
   const r=await resource(d.resourceId);
   if(d.verdict===null)await db.prepare('DELETE FROM study_votes WHERE resource_id=? AND user_id=?').bind(r.id,user.id).run();
-  else await db.prepare('INSERT INTO study_votes(resource_id,user_id,verdict,updated_at) VALUES(?,?,?,?) ON CONFLICT(resource_id,user_id) DO UPDATE SET verdict=excluded.verdict,updated_at=excluded.updated_at').bind(r.id,user.id,choice(d.verdict,['agree','disagree','uncertain']),stamp()).run();
+  else await db.prepare('INSERT INTO study_votes(resource_id,user_id,verdict,resource_updated_at,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(resource_id,user_id) DO UPDATE SET verdict=excluded.verdict,resource_updated_at=excluded.resource_updated_at,updated_at=excluded.updated_at').bind(r.id,user.id,choice(d.verdict,['agree','disagree','uncertain']),r.updated_at,stamp()).run();
   return json({ok:true});
  }
  if(path==='community/reorder'){
@@ -85,7 +85,7 @@ export async function communityApi(path,{db,user,d,url,h,admin,readNode,topicMet
   if(rows.length){
    const revision=JSON.stringify(Object.fromEntries(rows.map(x=>[x.id,x.updated_at])));
    const order=JSON.stringify(d.items.map(x=>x.id)),at=stamp();
-   const result=await db.prepare("UPDATE study_nodes SET rank=10*(SELECT CAST(j.key AS INTEGER) FROM json_each(?) j WHERE j.value=study_nodes.id),updated_at=?,edited_by=? WHERE parent_id=? AND archived=0 AND NOT EXISTS(SELECT 1 FROM study_nodes q WHERE q.parent_id=? AND q.archived=0 AND (json_extract(?, '$.'||q.id) IS NULL OR json_extract(?, '$.'||q.id)<>q.updated_at)) AND (SELECT COUNT(*) FROM study_nodes q WHERE q.parent_id=? AND q.archived=0)=?").bind(order,at,user.id,p.id,p.id,revision,revision,p.id,rows.length).run();
+   const result=await db.prepare("WITH expected AS MATERIALIZED (SELECT key,value FROM json_each(?)), guard AS MATERIALIZED (SELECT COUNT(*) AS total, SUM(CASE WHEN e.value=n.updated_at THEN 1 ELSE 0 END) AS matched FROM study_nodes n LEFT JOIN expected e ON e.key=n.id WHERE n.parent_id=? AND n.archived=0) UPDATE study_nodes SET rank=10*(SELECT CAST(j.key AS INTEGER) FROM json_each(?) j WHERE j.value=study_nodes.id),updated_at=?,edited_by=? WHERE parent_id=? AND archived=0 AND (SELECT total FROM guard)=? AND (SELECT matched FROM guard)=?").bind(revision,p.id,order,at,user.id,p.id,rows.length,rows.length).run();
    if(result.meta.changes!==rows.length)fail(409,'מבנה הפרק השתנה.');
   }
   return json({ok:true});
@@ -122,7 +122,7 @@ export async function communityApi(path,{db,user,d,url,h,admin,readNode,topicMet
   const like=s=>"instr(lower("+s+"),lower(?))>0";
   const scopes=(alias)=>active(alias)+" AND (? IS NULL OR "+alias+".topic_id=?)";
   const [ns,rs,ps,cs,ss,proofs]=await Promise.all([
-   all(db,"SELECT n.id,n.topic_id,n.kind,json_extract(n.payload,'$.title') AS title,substr(n.payload,1,400) AS excerpt FROM study_nodes n WHERE "+scopes('n')+" AND "+like('n.payload')+" ORDER BY n.rank LIMIT 25",tid,tid,query),
+   all(db,"SELECT n.id,n.topic_id,n.kind,json_extract(n.payload,'$.title') AS title,substr(COALESCE(json_extract(n.payload,'$.summary'),json_extract(n.payload,'$.intro'),json_extract(n.payload,'$.title')),1,400) AS excerpt FROM study_nodes n WHERE "+scopes('n')+" AND "+like('n.payload')+" ORDER BY n.rank LIMIT 25",tid,tid,query),
    all(db,"SELECT r.id,r.topic_id,json_extract(r.payload,'$.title') AS title,json_extract(r.payload,'$.source') AS excerpt FROM study_resources r JOIN study_nodes n ON n.id=r.topic_id WHERE r.kind='evidence' AND r.archived=0 AND "+scopes('n')+" AND "+like('r.payload')+" ORDER BY r.rank LIMIT 25",tid,tid,query),
    all(db,"SELECT p.id,n.topic_id,p.branch_id,u.display_name AS name,substr(p.thesis,1,300) AS excerpt FROM positions p JOIN study_nodes n ON n.id=p.branch_id JOIN users u ON u.id=p.user_id WHERE p.hidden=0 AND "+scopes('n')+" AND "+like("p.thesis||' '||p.evidence||' '||p.rebuttal||' '||p.sources||' '||u.display_name")+" ORDER BY p.updated_at DESC LIMIT 25",tid,tid,query),
    all(db,"SELECT c.id,n.topic_id,c.branch_id,u.display_name AS name,substr(c.text,1,300) AS excerpt FROM comments c JOIN study_nodes n ON n.id=c.branch_id JOIN users u ON u.id=c.user_id LEFT JOIN positions p ON p.id=c.target_id WHERE c.hidden=0 AND (c.target_id IS NULL OR p.hidden=0) AND "+scopes('n')+" AND "+like("c.text||' '||u.display_name")+" ORDER BY c.created_at DESC LIMIT 25",tid,tid,query),

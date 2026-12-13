@@ -18,7 +18,7 @@ CREATE INDEX study_proof_author ON study_proof_posts(user_id,branch_id);
 CREATE TABLE study_votes (
  resource_id TEXT NOT NULL REFERENCES study_resources(id), user_id TEXT NOT NULL REFERENCES users(id),
  verdict TEXT NOT NULL CHECK(verdict IN ('agree','disagree','uncertain')),
- updated_at TEXT NOT NULL, PRIMARY KEY(resource_id,user_id)
+ resource_updated_at TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(resource_id,user_id)
 );
 CREATE TABLE study_personal (
  user_id TEXT NOT NULL REFERENCES users(id), kind TEXT NOT NULL CHECK(kind IN ('bookmark','resume','draft')),
