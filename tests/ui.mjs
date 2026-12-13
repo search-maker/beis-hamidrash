@@ -21,7 +21,7 @@ async function verifyEmail(page,email){
  await page.locator('#emailActionDone').click();await page.locator('#close').click();
 }
 try{
- await owner.goto(base);await owner.locator('#account').click();
+ await owner.goto(base);await expect(owner.locator('.seal .book-emblem')).toBeVisible();await expect(owner.locator('.seal')).not.toContainText('ב״מ');await owner.locator('#account').click();
  await owner.locator('[name=name]').fill('עורך הבדיקה');
  await owner.locator('[name=email]').fill('ui-owner@example.test');
  await owner.locator('[name=adminCode]').fill(setupCode);
