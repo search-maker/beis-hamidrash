@@ -2,7 +2,7 @@
 export const communityRoutes={
  'community/proof':'GET','community/reply':'POST','community/edit-reply':'PUT',
  'community/vote':'PUT','community/people':'GET','community/reorder':'PUT',
- 'community/personal':'GET','community/save':'PUT','community/search':'GET','community/latest':'GET','community/seen':'PUT','community/verdicts':'GET','community/author':'GET'
+ 'community/personal':'GET','community/draft':'GET','community/save':'PUT','community/search':'GET','community/latest':'GET','community/seen':'PUT','community/verdicts':'GET','community/author':'GET'
 };
 const all=(db,s,...a)=>db.prepare(s).bind(...a).all().then(r=>r.results);
 const first=(db,s,...a)=>db.prepare(s).bind(...a).first();
@@ -111,24 +111,36 @@ export async function communityApi(path,{db,user,d,url,h,admin,readNode,topicMet
  }
  if(path==='community/personal'){
   requireUser(user);
-  const rows=await all(db,'SELECT kind,item_key,payload,updated_at FROM study_personal WHERE user_id=? ORDER BY updated_at DESC LIMIT 201',user.id);
+  const offset=Number(q('offset')||0);if(!Number.isSafeInteger(offset)||offset<0||offset>1000000)fail(400,'ערך לא תקין.');
+  const rows=await all(db,'SELECT kind,item_key,payload,updated_at FROM study_personal WHERE user_id=? ORDER BY updated_at DESC,kind,item_key LIMIT 201 OFFSET ?',user.id,offset);
   return json({items:rows.slice(0,200).map(r=>({kind:r.kind,key:r.item_key,payload:JSON.parse(r.payload),updatedAt:r.updated_at})),more:rows.length>200});
+ }
+ if(path==='community/draft'){
+  requireUser(user);
+  const key=q('key');if(!bounded(key,220)||!key)fail(400,'מזהה טיוטה אינו תקין.');
+  const row=await first(db,"SELECT payload,updated_at FROM study_personal WHERE user_id=? AND kind='draft' AND item_key=?",user.id,key);
+  return json({draft:row?{payload:JSON.parse(row.payload),updatedAt:row.updated_at}:null});
  }
  if(path==='community/save'){
   requireUser(user);
   const kind=choice(d.kind,['bookmark','resume','draft']),key=text(d,'key',220,true);
-  if(d.remove===true){await db.prepare('DELETE FROM study_personal WHERE user_id=? AND kind=? AND item_key=?').bind(user.id,kind,key).run();return json({ok:true})}
+  const previous=await first(db,'SELECT updated_at FROM study_personal WHERE user_id=? AND kind=? AND item_key=?',user.id,kind,key);
+  const checked=kind==='draft'&&Object.hasOwn(d,'expectedUpdatedAt');
+  if(checked&&d.expectedUpdatedAt!==(previous?.updated_at||null))fail(409,'הטיוטה השתנתה במכשיר אחר. טענו אותה לפני החלפה.');
+  if(d.remove===true){if(checked&&!previous)return json({ok:true});const r=await db.prepare('DELETE FROM study_personal WHERE user_id=? AND kind=? AND item_key=? AND (?=0 OR updated_at=?)').bind(user.id,kind,key,checked?1:0,d.expectedUpdatedAt||null).run();if(checked&&previous&&!r.meta.changes)fail(409,'הטיוטה השתנתה במכשיר אחר.');return json({ok:true})}
   const p=d.payload;if(!p||typeof p!=='object'||Array.isArray(p))fail(400,'נתונים לא תקינים.');
   let payload;
   if(kind==='resume'){const n=await readNode(db,p.nodeId,null,fail);if(key!==n.topic_id)fail(400,'מקום לימוד לא תקין.');payload={topicId:n.topic_id,nodeId:n.id}}
   else if(kind==='bookmark'){if(p.type==='resource'){const r=await resource(p.id);if(key!==r.id)fail(400,'סימניה לא תקינה.');payload={type:'resource',id:r.id,topicId:r.topic_id}}else{const n=await readNode(db,p.id,null,fail);if(key!==n.id)fail(400,'סימניה לא תקינה.');payload={type:'node',id:n.id,topicId:n.topic_id}}}
   else{const f=text(p,'form',40,true),fields=p.fields;if(!['position','comment','summary','proof','structure','evidence'].includes(f)||!fields||typeof fields!=='object'||Array.isArray(fields)||Object.keys(fields).length>50||Object.entries(fields).some(([k,v])=>!bounded(k,60)||(!bounded(v,30000)&&(!Array.isArray(v)||v.length>100||v.some(x=>!bounded(x,300))))))fail(400,'טיוטה לא תקינה.');payload={form:f,fields,title:text(p,'title',200)};}
   const encoded=JSON.stringify(payload);if(new TextEncoder().encode(encoded).length>55000)fail(413,'הטיוטה גדולה מדי.');
-  if(!await first(db,'SELECT 1 FROM study_personal WHERE user_id=? AND kind=? AND item_key=?',user.id,kind,key)){
-   const count=await first(db,'SELECT COUNT(*) AS c FROM study_personal WHERE user_id=?',user.id);if(count.c>=200)fail(400,'נשמרו 200 פריטים. הסירו פריטים ישנים תחילה.');
+  if(!previous){
+   const count=await first(db,'SELECT COUNT(*) AS c FROM study_personal WHERE user_id=?',user.id);if(count.c>=1000)fail(400,'נשמרו 1,000 פריטים. הסירו פריטים ישנים תחילה.');
   }
-  await db.prepare('INSERT INTO study_personal(user_id,kind,item_key,payload,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(user_id,kind,item_key) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at').bind(user.id,kind,key,encoded,stamp()).run();
-  return json({ok:true});
+  const at=stamp(previous?.updated_at);
+  const result=await db.prepare('INSERT INTO study_personal(user_id,kind,item_key,payload,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(user_id,kind,item_key) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at WHERE ?=0 OR study_personal.updated_at=?').bind(user.id,kind,key,encoded,at,checked?1:0,d.expectedUpdatedAt||null).run();
+  if(!result.meta.changes)fail(409,'הטיוטה השתנתה במכשיר אחר.');
+  return json({ok:true,updatedAt:at});
  }
  if(path==='community/verdicts'){
   const t=await topicMeta(db,q('topicId'),fail);
