@@ -37,7 +37,7 @@ const safeNumber=(x,def,min,max)=>{const a=Number(x);return Number.isInteger(a)&
 
 export async function studyApi(path,{db,user,d,url,env,h}) {
  const {fail,json,text,list,choice,requireUser,id}=h;
- const admin=user?.role==='admin'&&user.status==='approved';
+ const admin=user?.role==='admin'&&user.status==='approved'&&!!user.email_verified_at;
  const q=k=>url.searchParams.get(k);
  const nodeView=n=>({id:n.id,kind:n.kind,parentId:n.parent_id,topicId:n.topic_id,rank:n.rank,archived:!!n.archived,payload:JSON.parse(n.payload),updatedAt:n.updated_at,creatorId:n.created_by||null,creator:n.creator||null});
  const getTopic=async (v=q('topicId'))=>topicMeta(db,v,fail);
@@ -89,6 +89,7 @@ export async function studyApi(path,{db,user,d,url,env,h}) {
   }
   const packed=JSON.stringify(payload);
   if(new TextEncoder().encode(packed).length>55000)fail(413,'התוכן גדול מדי.');
+  if(existing&&kind==='branch'&&['pro','con','other'].some(k=>(old.sides?.[k]||({pro:'צד א׳',con:'צד ב׳',other:'צד נוסף'})[k])!==payload.sides[k])&&await first(db,'SELECT 1 FROM positions WHERE branch_id=? LIMIT 1',nid))fail(409,'לא ניתן לשנות את שמות הצדדים לאחר שנכתבו עמדות. אפשר לבאר את החילוק בגוף הענף.');
   if(existing){
    const r=await db.prepare("UPDATE study_nodes SET parent_id=?,rank=?,payload=?,archived=?,updated_at=?,edited_by=? WHERE id=? AND updated_at=? AND (kind<>'topic' OR ?=0 OR EXISTS(SELECT 1 FROM study_nodes x WHERE x.kind='topic' AND x.id<>study_nodes.id AND x.archived=0))").bind(parent?.id||null,d.rank,packed,d.archived?1:0,stamp(existing.updated_at),user.id,nid,d.expectedUpdatedAt,d.archived?1:0).run();
    if(!r.meta.changes)fail(409,'הפריט השתנה או שהוא הסוגיה האחרונה. רעננו לפני שמירה.');

@@ -111,10 +111,11 @@ test('Real Workers + D1 registration, permissions, content, and recovery',async 
  });
  await t.test('profile requires current password and changing password revokes other sessions',async()=>{
   const second=client(mf,'192.0.2.4');assert.equal((await second.call('login','POST',{handle:'member',password:pass})).status,200);
-  assert.equal((await member.call('profile','PUT',{name:'שם חדש',email:'member@example.test',currentPassword:'incorrect'})).status,403);
-  assert.equal((await member.call('profile','PUT',{name:'שם חדש',email:'member@example.test',currentPassword:pass,password:'changed-password-123'})).status,200);
+  assert.equal((await member.call('profile','PUT',{name:'member',email:'member@example.test',currentPassword:'incorrect'})).status,403);
+  assert.equal((await member.call('profile','PUT',{name:'שם חדש',email:'member@example.test',currentPassword:pass})).status,400);
+  assert.equal((await member.call('profile','PUT',{email:'member@example.test',currentPassword:pass,password:'changed-password-123'})).status,200);
   assert.equal((await second.call('me')).data.me,null);
-  assert.equal((await member.call('me')).data.me.name,'שם חדש');
+  assert.equal((await member.call('me')).data.me.name,'member');
   assert.equal((await second.call('login','POST',{handle:'member',password:pass})).status,401);
  });
  await t.test('email password reset is single-use and revokes every old session',async()=>{
@@ -484,7 +485,7 @@ test('Multiword handles, simpler passwords and private correspondence with isola
   assert.equal((await b.call('login','POST',{handle:'לומד הלכה',password:'סיסמהארוכה'})).status,200);
   const d=await a.call('profile','PUT',{name:'אוהב תורה',email:'dm-a@example.test',currentPassword:'abcdefgh',password:'simplexx'});assert.equal(d.status,200);
   assert.equal((await a.call('login','POST',{handle:'אוהב תורה',password:'simplexx'})).status,200);
-  assert.equal((await owner.call('profile','PUT',{name:'מנהל',email:'dm-owner@example.test',currentPassword:pass,password:'abcdefgh'})).status,400);
+  assert.equal((await owner.call('profile','PUT',{email:'dm-owner@example.test',currentPassword:pass,password:'abcdefgh'})).status,400);
  });
  await t.test('Send, reply, read and list private messages without leaking public or admin data',async()=>{
   assert.equal((await visitor.call('private/inbox')).status,401);

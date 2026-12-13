@@ -252,14 +252,15 @@ async function api(req, env) {
   }
   if (path === 'profile') {
     requireUser(user);
-    const name=text(d,'name',60,true),email=emailAddress(d),changed=email!==user.email;
+    const email=emailAddress(d),changed=email!==user.email;
+    if(d.name!==undefined&&text(d,'name',60,true)!==user.display_name)fail(400,'הכינוי שנבחר בהרשמה קבוע ואינו ניתן לשינוי.');
     if (!await verifyPassword(text(d,'currentPassword',128,true,false),user.password_hash)) fail(403,'הסיסמה הנוכחית שגויה.');
     if(changed) {
       checkMail(env);
       const existing=await db.prepare('SELECT id FROM users WHERE email=? AND id<>?').bind(email,user.id).first();
       if(existing) fail(409,'כתובת המייל כבר משויכת לחשבון.');
     }
-    const updates=[db.prepare('UPDATE users SET display_name=?,email=?,email_verified_at=CASE WHEN email=? THEN email_verified_at ELSE NULL END WHERE id=?').bind(name,email,email,user.id)];
+    const updates=[db.prepare('UPDATE users SET email=?,email_verified_at=CASE WHEN email=? THEN email_verified_at ELSE NULL END WHERE id=?').bind(email,email,user.id)];
     if (d.password) {
       const hash=await hashPassword(password(d,'password',user.role==='admin'?12:8));
       updates.push(db.prepare('UPDATE users SET password_hash=? WHERE id=?').bind(hash,user.id),db.prepare('DELETE FROM sessions WHERE user_id=?').bind(user.id));
@@ -272,7 +273,7 @@ async function api(req, env) {
     return json({me:publicUser(updated),emailSent});
   }
   if (path === 'branch') {
-    const admin=user?.role==='admin'&&user.status==='approved', bid=await branchId(url.searchParams.get('id'),db,admin);
+    const admin=user?.role==='admin'&&user.status==='approved'&&!!user.email_verified_at, bid=await branchId(url.searchParams.get('id'),db,admin);
     const positions=await db.prepare('SELECT p.*,u.display_name FROM positions p JOIN users u ON u.id=p.user_id WHERE p.branch_id=? AND (?=1 OR p.hidden=0) ORDER BY p.created_at LIMIT 500').bind(bid,admin?1:0).all();
     const comments=await db.prepare('SELECT c.*,u.display_name FROM comments c JOIN users u ON u.id=c.user_id LEFT JOIN positions p ON p.id=c.target_id WHERE c.branch_id=? AND (?=1 OR ('+commentVisible('c','p')+')) ORDER BY c.created_at DESC LIMIT 500').bind(bid,admin?1:0).all();
     const e=await db.prepare('SELECT * FROM editorials WHERE branch_id=?').bind(bid).first();
@@ -301,9 +302,10 @@ async function api(req, env) {
   }
   if (path === 'history') {
     const pid=url.searchParams.get('id'), p=await db.prepare('SELECT * FROM positions WHERE id=?').bind(pid).first();
-    if (!p || (p.hidden && user?.role!=='admin')) fail(404,'העמדה לא נמצאה.');
-    await branchId(p.branch_id,db,user?.role==='admin');
-    const r=await db.prepare("SELECT snapshot FROM position_history WHERE position_id=? AND (?=1 OR created_at>COALESCE((SELECT MAX(created_at) FROM study_events WHERE entity_type='position' AND entity_id=? AND action IN ('hide','restore')),'')) ORDER BY id DESC LIMIT 100").bind(pid,user?.role==='admin'?1:0,pid).all();
+    const admin=user?.role==='admin'&&user.status==='approved'&&!!user.email_verified_at;
+    if (!p || (p.hidden && !admin)) fail(404,'העמדה לא נמצאה.');
+    await branchId(p.branch_id,db,admin);
+    const r=await db.prepare("SELECT snapshot FROM position_history WHERE position_id=? AND (?=1 OR created_at>COALESCE((SELECT MAX(created_at) FROM study_events WHERE entity_type='position' AND entity_id=? AND action IN ('hide','restore')),'')) ORDER BY id DESC LIMIT 100").bind(pid,admin?1:0,pid).all();
     return json({history:r.results.map(x=>JSON.parse(x.snapshot))});
   }
   if (path === 'comment') {
