@@ -3,6 +3,7 @@ const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)], d
 const identityRule="אסור למשתתף לכתוב באותה סוגיא תחת שני שמות או יותר. כל משתתף יכתוב תחת שם אחד בלבד, ולא יפתח חשבונות נוספים כדי להציג את דבריו בסוגיא בשם אחר.";
 const scopeRule="אין לפתוח או לנהל בבית המדרש שום סוגיא בענייני השקפה, וכל שכן בענין אשר העיסוק בו נחשב לדבר פסול אף אצל חלק מכלל ישראל מחמת השקפתם, כגון עניינים הקשורים באיזה אופן לציונות, דיון בקדמות ספר הזוהר וכיוצא בהם. בית המדרש נועד לבירור סוגיות בהלכה, ואין לפתוח דיון בעניינים אלו אף במסווה של בירור הלכתי.";
 let privateGeneration=0,privateCount=0,privateUid=null;
+let atAdmin=false,adminSerial=0,adminCount=null,adminCountUid=null,adminCountRequest=0;
 let booting=true,branchLoaded=false,atHome=false,studyNodes=[],studyResources=[],personalItems=[],searchTimer=null,searchGeneration=0;
 let topic=data.topics[0], branch=null, chapter=null, me=null, online=false, ownerReady=false, live={positions:[],comments:[],editorial:null}, seq=0, target=null, replyComment=null, replyQuote='', draft='', opened=new Set(), timer;
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -18,11 +19,11 @@ function close(){if($('#modal').open)$('#modal').close()}
 const field=(label,k,type='text',v='',attrs='')=>`<label class="field">${esc(label)}<input name="${k}" type="${type}" value="${esc(v)}" ${attrs}></label>`, area=(label,k,v='',attrs='')=>`<label class="field">${esc(label)}<textarea name="${k}" ${attrs}>${esc(v)}</textarea></label>`, options=(o,v)=>Object.entries(o).map(([k,l])=>`<option value="${esc(k)}" ${v===k?'selected':''}>${esc(l)}</option>`).join(''), sel=(label,k,o,v)=>`<label class="field">${esc(label)}<select name="${k}">${options(o,v)}</select></label>`, end=(s='שמירה')=>`<div class="formerror" role="alert"></div><button class="btn" type="submit">${esc(s)}</button>`, val=(f,k)=>String(f.get(k)||'');
 function wire(id,fn){const f=$(id);installDraft(f);f.onsubmit=async ev=>{ev.preventDefault();if(!f.reportValidity())return;const b=f.querySelector('[type=submit]'),error=f.querySelector('.formerror');b.disabled=true;if(error)error.textContent='';try{await fn(new FormData(f))}catch(e){if(error)error.textContent=e.message;else toast(e.message)}finally{b.disabled=false}}}
 function gate(){if(preview){modal('תצוגה מקומית בלבד','<p>הדף פתוח לעיון. הרשמה, חשבונות ותגובות משותפות מופעלים לאחר פריסת השרת ב־Cloudflare.</p>');return false}if(!online){toast('שרת הרישום אינו זמין.');return false}if(!me){auth('register');return false}if(!me.emailVerified){account();return false}if(me.status!=='approved'){modal('ממתין לאישור בעל האתר','<p>ההרשמה התקבלה. בעל האתר (העורך הראשי) יאשר את חשבונכם. עד האישור ניתן לקרוא בלבד.</p><button id="refreshApproval" class="btn">בדיקת מצב האישור</button>');$('#refreshApproval').onclick=async()=>{await refreshMe();close();render();await refresh();if(me?.status==='approved')toast('החשבון אושר; כעת ניתן לפרסם.');else account()};return false}return true}
-function label(){const a=$('#account');a.disabled=booting;a.textContent=booting?'טוען…':me?me.name+(me.status==='pending'?' · ממתין':''):'כניסה והרשמה';if(privateUid!==me?.id){privateUid=me?.id||null;privateCount=0;privateGeneration++}renderPrivateBadge();if(me&&!booting)updatePrivateBadge()}
+function label(){const a=$('#account');a.disabled=booting;a.textContent=booting?'טוען…':me?me.name+(me.status==='pending'?' · ממתין':''):'כניסה והרשמה';if(privateUid!==me?.id){privateUid=me?.id||null;privateCount=0;privateGeneration++}renderPrivateBadge();renderAdminBadge();if(me&&!booting){updatePrivateBadge();updateAdminBadge()}}
 function select(tid,bid=null,hash=true){
  const nextTopic=data.topics.find(t=>t.id===tid);
  if(!nextTopic){showHome(hash);toast('הסוגיה אינה גלויה כעת.');return}
- atHome=false;topic=nextTopic;
+ atAdmin=false;adminSerial++;atHome=false;topic=nextTopic;
  const f=flat(topic).find(x=>x.b.id===bid);
  branch=f?.b||null;chapter=f?.c||topic.chapters.find(c=>c.id===bid)||null;
  if(bid&&!branch&&!chapter)toast('הפריט אינו גלוי כעת.');
@@ -38,11 +39,13 @@ function select(tid,bid=null,hash=true){
 function fromHash(){
  const [t,b]=location.hash.slice(1).split('/');
  if(['verify-email','reset-password'].includes(t)){showHome(false);emailAction(t,b);return}
+ if(t==='admin'&&!b){openAdminPage(false);return}
  if(!t||t==='home'){showHome(false);return}
  select(t,b,false);
 }
 function render(){
- label();document.body.classList.toggle('homeview',atHome);
+ label();document.body.classList.toggle('homeview',atHome||atAdmin);
+ if(atAdmin){renderAdminPage();return}
  if(atHome){renderHome();return}
  topics();sidebar();main();rail();
 }
@@ -143,33 +146,90 @@ function emailAction(mode,token){
   modal(verify?'כתובת המייל אומתה':'הסיסמה עודכנה',`<p>${verify?'כתובת המייל אומתה בהצלחה. חשבון משתתף חדש עדיין ממתין לאישור המנהלים לכתיבה.':'אפשר להתחבר כעת עם הסיסמה החדשה. ההתחברויות הקודמות נותקו.'}</p><button class="btn" id="emailActionDone">${me?'לחשבון שלי':'כניסה לחשבון'}</button>`);$('#emailActionDone').onclick=()=>me?account():auth('login');
  });
 }
-function account(){if(!me){auth(ownerReady?'login':'register');return}modal('החשבון שלי',`<h3>${esc(me.name)}</h3><p>${me.email?'מייל: '+esc(me.email):'טרם הוגדרה כתובת מייל'}</p>${!me.emailVerified?'<p class="pending">יש להוסיף ולאמת כתובת מייל כדי לכתוב ולקבל קישורים לאיפוס סיסמה.</p>':''}<p>שם כניסה: ${esc(me.handle)} · ${me.status==='approved'?'מאושר לכתיבה':'ממתין לאישור בעל האתר'}${me.reviewedAt?' · עדכון: '+esc(fmt(me.reviewedAt)):''}</p><p class="muted">${me.role==='admin'?(me.isOwner?'אתה בעל האתר. באפשרותך לנהל תוכן ומשתמשים ולמנות מנהלים נוספים.':'אתה מנהל בפורום. באפשרותך לאשר משתמשים ולנהל תוכן. מינוי מנהלים נעשה בידי בעל האתר.'):me.status==='approved'?'החשבון מורשה לפרסם ולעדכן את עמדותיך.':'ניתן לעיין בכל הענפים; כתיבה תתאפשר לאחר אישור.'}</p><div class="formactions">${me.email&&!me.emailVerified?'<button id="resendEmail" class="btn">שליחה חוזרת של מייל אימות</button>':''}<button id="editProfile" class="btn outline">עדכון פרטים וסיסמה</button><button id="checkAccount" class="btn outline">בדיקת מצב החשבון</button>${me.status==='approved'&&me.emailVerified?'<button id="privateAccount" class="btn outline">הודעות פרטיות</button>':''}${me.role==='admin'?'<button id="adminOpen" class="btn">ניהול העורך</button>':''}<button id="logout" class="btn danger">יציאה</button></div>`);if($('#resendEmail'))$('#resendEmail').onclick=async()=>{try{await api('email/resend','POST',{});toast('מייל האימות נשלח.')}catch(e){toast(e.message)}};$('#editProfile').onclick=editProfile;if($('#privateAccount'))$('#privateAccount').onclick=()=>privateInbox();$('#checkAccount').onclick=async()=>{await refreshMe();render();refresh();account()};$('#logout').onclick=async()=>{try{await api('logout','POST',{});me=null;close();render();refresh();toast('התנתקתם.')}catch(e){toast(e.message)}};if($('#adminOpen'))$('#adminOpen').onclick=admin}
+function account(){if(!me){auth(ownerReady?'login':'register');return}modal('החשבון שלי',`<h3>${esc(me.name)}</h3><p>${me.email?'מייל: '+esc(me.email):'טרם הוגדרה כתובת מייל'}</p>${!me.emailVerified?'<p class="pending">יש להוסיף ולאמת כתובת מייל כדי לכתוב ולקבל קישורים לאיפוס סיסמה.</p>':''}<p>שם כניסה: ${esc(me.handle)} · ${me.status==='approved'?'מאושר לכתיבה':'ממתין לאישור בעל האתר'}${me.reviewedAt?' · עדכון: '+esc(fmt(me.reviewedAt)):''}</p><p class="muted">${me.role==='admin'?(me.isOwner?'אתה בעל האתר. באפשרותך לנהל תוכן ומשתמשים ולמנות מנהלים נוספים.':'אתה מנהל בפורום. באפשרותך לאשר משתמשים ולנהל תוכן. מינוי מנהלים נעשה בידי בעל האתר.'):me.status==='approved'?'החשבון מורשה לפרסם ולעדכן את עמדותיך.':'ניתן לעיין בכל הענפים; כתיבה תתאפשר לאחר אישור.'}</p><div class="formactions">${me.email&&!me.emailVerified?'<button id="resendEmail" class="btn">שליחה חוזרת של מייל אימות</button>':''}<button id="editProfile" class="btn outline">עדכון פרטים וסיסמה</button><button id="checkAccount" class="btn outline">בדיקת מצב החשבון</button>${me.status==='approved'&&me.emailVerified?'<button id="privateAccount" class="btn outline">הודעות פרטיות</button>':''}${me.role==='admin'?'<button id="adminOpen" class="btn">ניהול בית המדרש ואישור נרשמים</button>':''}<button id="logout" class="btn danger">יציאה</button></div>`);if($('#resendEmail'))$('#resendEmail').onclick=async()=>{try{await api('email/resend','POST',{});toast('מייל האימות נשלח.')}catch(e){toast(e.message)}};$('#editProfile').onclick=editProfile;if($('#privateAccount'))$('#privateAccount').onclick=()=>privateInbox();$('#checkAccount').onclick=async()=>{await refreshMe();render();refresh();account()};$('#logout').onclick=async()=>{try{await api('logout','POST',{});me=null;close();render();refresh();toast('התנתקתם.')}catch(e){toast(e.message)}};if($('#adminOpen'))$('#adminOpen').onclick=()=>{if(atAdmin){close();renderAdminPage()}else admin()}}
 function editProfile(){if(!me)return;modal('עדכון פרטי החשבון',`<form id="profileForm" class="formgrid">${field('כינוי לתצוגה','name','text',me.name,'required maxlength="60" autocomplete="nickname"')}${field('כתובת מייל','email','email',me.email||'','required maxlength="254" autocomplete="email"')}${field('סיסמה נוכחית לאישור','currentPassword','password','','required maxlength="128" autocomplete="current-password"')}${field('סיסמה חדשה (רשות)','password','password','','minlength="'+(me.role==='admin'?12:8)+'" maxlength="128" autocomplete="new-password"')}<p class="muted">אפשר לבחור סיסמה של ${me.role==='admin'?12:8} תווים לפחות, ללא תווים מיוחדים. השאירו את שדה הסיסמה החדשה ריק כדי לעדכן רק את הכינוי. שינוי סיסמה ינתק התחברויות במכשירים אחרים.</p>${end('שמירת השינויים')}</form>`);wire('#profileForm',async f=>{const r=await api('profile','PUT',{name:val(f,'name'),email:val(f,'email'),currentPassword:val(f,'currentPassword'),password:val(f,'password')});me=r.me;render();await refresh();account();toast(r.emailSent===false?'פרטי החשבון עודכנו, אך שליחת המייל נכשלה. בקשו שליחה חוזרת.':r.emailSent?'פרטי החשבון עודכנו. נשלח מייל לאימות הכתובת.':'פרטי החשבון עודכנו.')})}
 function position(side='pro'){if(!gate()||!branch)return;if(!branchLoaded){toast('הדיון עדיין נטען.');return}const p=live.positions.find(x=>x.userId===me.id),bid=branch.id;if(p?.hidden){toast('העמדה הוסתרה על ידי העורך.');return}modal(p?'עריכת העמדה שלי':'כתיבת עמדה מסודרת',`<p class="muted">${esc(branch.shortTitle)} · הודעה אחת לכל כותב בענף. אפשר לערוך ולהוסיף בה, והגרסה הקודמת נשמרת.</p><p class="muted">${esc(identityRule)}</p><form id="posForm" class="formgrid">${sel('שיוך העמדה','side',sideNames(branch),p?.side||side)}${branch.evidenceCategory?`<div class="listbox"><b>סוג הראיה: ${esc(branch.evidenceCategory)}</b><p class="muted">${esc(branch.evidenceCategory==='מציאות'?'ציינו מקום, תאריך, אזור זמן, הגדרת שקיעה, מצב השמים, שמות כוכבים, מועד הופעתם והסתייגויות. אין להציג חישוב כתצפית.':branch.evidenceCategory==='מנהג'?'ציינו קהילה, מקום, תקופה, מקור העדות, המעשה המדויק, והאם מדובר בעיקר הדין או חומרא.':'ציינו מחבר, ספר, סימן/דף/סעיף, לשון מדויקת וקישור. הבחינו בין לשון מפורשת, פירוש והסקה.')}</p></div>`:''}${area('תמצית הטענה','thesis',p?.thesis,'required maxlength="5000"')}${area('ראיות וביאור','evidence',p?.evidence,'maxlength="12000"')}${area('מענה לקושיות','rebuttal',p?.rebuttal,'maxlength="12000"')}${area('מראי מקומות — כל הפניה בשורה, אפשר לצרף קישור','sources',p?.sources?.join('\n'),'maxlength="12500"')}${sel('מצב העמדה','status',{open:'פתוחה לתגובה',partial:'נענתה חלקית',agreed:'הוסכמה',withdrawn:'נמשכה'},p?.status||'open')}${end('פרסום העמדה')}</form>`);wire('#posForm',async f=>{await api('position','PUT',{branchId:bid,side:val(f,'side'),thesis:val(f,'thesis'),evidence:val(f,'evidence'),rebuttal:val(f,'rebuttal'),sources:lines(val(f,'sources')),status:val(f,'status'),expectedUpdatedAt:p?.updatedAt||null});close();await refresh();toast('העמדה נשמרה.')})}
 async function showHistory(id){const p=posts().find(x=>x.id===id);if(!p)return;try{const hist=p.legacy?p.history||[]:(await api('history?id='+encodeURIComponent(id))).history;modal('גרסאות קודמות',hist.length?hist.map(h=>`<div class="history"><small>${esc(fmt(h.date))}</small><p>${esc(h.note||'')}</p><b>תמצית</b><p>${esc(h.thesis)}</p>${h.evidence?`<b>ראיות</b><p>${esc(h.evidence)}</p>`:''}${h.rebuttal?`<b>מענה</b><p>${esc(h.rebuttal)}</p>`:''}${h.sources?.length?`<b>מקורות</b><p>${esc(h.sources.join('\n'))}</p>`:''}</div>`).join(''):'<p>עדיין אין גרסאות קודמות.</p>')}catch(e){toast(e.message)}}
 function proposal(){if(!gate())return;const tid=topic.id,bid=branch?.id||null;modal('הצעה לעורך',`<p class="muted">הציעו ענף חדש, תיקון מקור או טענה חסרה. ההצעה תופיע בתיבת העורך.</p><form id="proposalForm" class="formgrid">${field('כותרת','title','text','','required maxlength="150"')}${area('פירוט ההצעה ומראי מקומות','text','','required maxlength="6000"')}${end('שליחת הצעה')}</form>`);wire('#proposalForm',async f=>{await api('proposal','POST',{topicId:tid,branchId:bid,title:val(f,'title'),text:val(f,'text')});close();toast('ההצעה נשלחה לעורך.')})}
 function editorial(){if(me?.role!=='admin')return;const b={...branch,...live.editorial},bid=branch.id;modal('עריכת תקציר הענף',`<form id="editorForm" class="formgrid">${area('נקודת המחלוקת','summary',b.summary,'required maxlength="8000"')}${area('נקודות מוסכמות — שורה לכל נקודה','agreements',b.agreements.join('\n'))}${area('שאלות פתוחות — שורה לכל שאלה','questions',b.questions.join('\n'))}${sel('מצב הענף','status',{open:'בבירור',disputed:'במחלוקת',agreed:'סוכם'},b.status)}${end()}</form>`);wire('#editorForm',async f=>{await api('admin/editorial','PUT',{branchId:bid,summary:val(f,'summary'),agreements:lines(val(f,'agreements')),questions:lines(val(f,'questions')),status:val(f,'status')});close();refresh();toast('התקציר עודכן.')})}
 async function moderate(v){const [type,id,hidden]=v.split(':');if(!confirm(hidden==='1'?'להסתיר פריט זה מהציבור?':'להחזיר פריט זה לפרסום?'))return;try{await api('admin/moderate','POST',{type,id,hidden:hidden==='1'});await refresh();toast('הפריט עודכן.')}catch(e){toast(e.message)}}
-async function admin(){
- if(me?.role!=='admin')return;
+function canAdmin(){return !!(online&&!booting&&me?.role==='admin'&&me.status==='approved')}
+function renderAdminBadge(){
+ const bar=$('#adminAccess');if(!bar)return;
+ if(adminCountUid!==(me?.id||null)){adminCountUid=me?.id||null;adminCount=null;adminCountRequest++}
+ bar.hidden=!canAdmin();
+ $('#adminPendingBadge').textContent=me?.role==='admin'&&!me.emailVerified?'נדרש אימות מייל':adminCount===null?'בקשות הרשמה':adminCount===0?'אין בקשות ממתינות':adminCount+' ממתינים לאישור';
+}
+async function updateAdminBadge(){
+ if(!canAdmin()||!me.emailVerified||preview)return;
+ const uid=me.id,request=++adminCountRequest;
+ try{const r=await api('admin/pending-count');if(request===adminCountRequest&&uid===me?.id){adminCount=r.pending;renderAdminBadge()}}
+ catch{if(request===adminCountRequest&&uid===me?.id){adminCount=null;renderAdminBadge()}}
+}
+function openAdminPage(push=true){
+ close();atAdmin=true;atHome=false;branch=null;chapter=null;seq++;adminSerial++;
+ if(push&&location.hash!=='#admin')history.pushState(null,'','#admin');
+ document.body.classList.remove('navopen');render();scrollTo(0,0);
+}
+function renderAdminPage(){
+ $('#topics').innerHTML='';$('#sidebar').innerHTML='';$('#rail').innerHTML='';
+ $('#main').innerHTML='<section class="paper admin-page"><div class="study-buttons"><button class="btn outline" id="adminHome">חזרה לבית המדרש</button></div><div class="kicker">שער הגבאים</div><h1>ניהול בית המדרש</h1><div id="adminPanel"></div></section>';
+ $('#adminHome').onclick=()=>showHome();
+ const panel=$('#adminPanel');
+ if(!online){panel.innerHTML='<p class="pending">אין חיבור לשרת. רעננו את הדף כדי לנסות שוב.</p>';return}
+ if(!me){panel.innerHTML='<p>הכניסה לשער הגבאים מיועדת למנהלי בית המדרש בלבד.</p><button class="btn" id="adminLogin">כניסה לחשבון המנהל</button>';$('#adminLogin').onclick=()=>auth('login');return}
+ if(!canAdmin()){panel.innerHTML='<p>החשבון הנוכחי אינו חשבון מנהל. אין הרשאה לצפות בבקשות הרשמה.</p><button class="btn outline" id="adminAccount">החשבון שלי</button>';$('#adminAccount').onclick=account;return}
+ if(!me.emailVerified){panel.innerHTML='<p class="pending">כדי לנהל את בית המדרש יש לאמת תחילה את כתובת המייל של חשבון המנהל.</p><button class="btn" id="adminVerify">אימות המייל שלי</button>';$('#adminVerify').onclick=account;return}
+ admin();
+}
+async function admin(filter='pending',offset=0){
+ if(typeof filter!=='string')filter='pending';
+ if(!canAdmin())return;
+ if(!me.emailVerified){if(atAdmin)renderAdminPage();else account();return}
+ const page=atAdmin,uid=me.id,serial=++adminSerial;
+ if(!page)modal('ניהול בית המדרש','<p class="muted">טוען בקשות הרשמה וחשבונות…</p>');
+ const root=page?$('#adminPanel'):$('#modalBody');
+ if(!root)return;
+ if(page){close();root.innerHTML='<p class="muted">טוען בקשות הרשמה וחשבונות…</p>'}
+ const current=()=>serial===adminSerial&&uid===me?.id&&page===atAdmin&&root.isConnected&&(page||($('#modal').open&&$('#modalTitle').textContent==='ניהול בית המדרש'));
  try{
-  const r=await api('admin'),states={pending:'ממתין לאישור',approved:'מאושר לכתיבה',blocked:'חסום',admin:'מנהל',member:'משתמש'},count=k=>r.totals?.find(x=>x.status===k)?.count||0;
-  modal('ניהול בית המדרש',`<div class="adminstats"><div><b>${count('pending')}</b><small>ממתינים לאישור</small></div><div><b>${count('approved')}</b><small>מאושרים (כולל מנהלים)</small></div><div><b>${count('blocked')}</b><small>חסומים</small></div></div><p class="muted">המנהלים מאשרים משתמשים ומנהלים תוכן. חסימה מונעת כניסה וכתיבה; אינה מוחקת פרסומים. הערות הרשמה פרטיות למנהלים.</p>${me.isOwner?'<p class="pending">למינוי מנהל נוסף: בחרו ״כל החשבונות״, אשרו את המשתמש לכתיבה ולחצו ״מינוי למנהל״. הסרת הרשאת ניהול מחזירה אותו למשתמש רגיל.</p>':''}${r.pendingMail?'<p class="pending">יש '+esc(r.pendingMail)+' הודעות שטרם נשלחו. המערכת תנסה שוב אוטומטית; אם המצב נמשך, יש לבדוק את חיבור שירות הדואר.</p>':''}<h3>בקשות וחשבונות</h3><label class="field">סינון<select id="adminFilter"><option value="pending">ממתינים לאישור</option><option value="all">כל החשבונות (עד 500)</option><option value="approved">מאושרים</option><option value="blocked">חסומים</option></select></label><div id="adminUsers"></div><h3>הצעות ענפים ותיקונים · ${r.proposals.length}</h3>${r.proposals.map(p=>`<div class="adminitem"><b>${esc(p.title)}</b><small> · ${esc(p.display_name)} · ${esc(p.status)}</small><p>${esc(p.text)}</p><div class="formactions"><button class="btn small" data-prop="${p.id}:reviewed">נבדק</button><button class="btn small outline" data-prop="${p.id}:closed">סגור</button></div></div>`).join('')||'<p class="muted">אין הצעות.</p>'}<details class="adminaudit"><summary>יומן ניהול (30 פעולות אחרונות)</summary>${(r.audit||[]).map(a=>`<div class="adminitem"><b>${esc(a.display_name)}</b> · ${a.action==='user_role'?'הרשאת ניהול':'מצב חשבון'} · ${esc(states[a.old_status]||a.old_status)} ← ${esc(states[a.new_status]||a.new_status)}<small> · ${esc(fmt(a.created_at))}</small></div>`).join('')||'<p class="muted">אין פעולות קודמות.</p>'}</details>`);
-  if(!me.emailVerified){
-   const warning=document.createElement('p');warning.className='pending';
-   warning.textContent='התראות הרשמה אינן נשלחות אליך עד לאימות כתובת המייל בחשבון שלך. לאחר האימות תישלח גם הודעה על הבקשות שכבר ממתינות. ';
-   const verify=document.createElement('button');verify.className='btn small';verify.textContent='לאימות המייל שלי';verify.onclick=account;warning.append(verify);
-   $('#modalBody').prepend(warning);
-  }
-  function listUsers(){
-   const f=$('#adminFilter').value;
-   $('#adminUsers').innerHTML=r.users.filter(u=>f==='all'||u.status===f).map(u=>`<div class="adminitem"><b>${esc(u.display_name)}</b> <small>${esc(u.handle)} · ${u.is_owner?'בעל האתר':esc(states[u.role])} · ${esc(states[u.status])} · ${u.email?esc(u.email)+(u.email_verified_at?' · מייל מאומת':' · מייל לא מאומת'):'חסר מייל'} · נרשם ${esc(fmt(u.created_at))}</small>${u.application_note?`<p class="question">הערת הרשמה: ${esc(u.application_note)}</p>`:''}${u.reviewed_at?`<small>עדכון אחרון: ${esc(fmt(u.reviewed_at))}</small>`:''}<div class="formactions">${u.role==='member'?`${u.status!=='approved'?`<button class="btn small" data-user="${u.id}:approved">אישור לכתיבה</button>`:''}${u.status!=='pending'?`<button class="btn small outline" data-user="${u.id}:pending">השהיה</button>`:''}${u.status!=='blocked'?`<button class="btn small danger" data-user="${u.id}:blocked">חסימה</button>`:''}`:''}${me.isOwner&&!u.is_owner&&u.status==='approved'?`<button class="btn small ${u.role==='admin'?'danger':'light'}" data-role="${u.id}:${u.role==='admin'?'member':'admin'}">${u.role==='admin'?'הסרת הרשאת ניהול':'מינוי למנהל'}</button>`:''}</div></div>`).join('')||'<p class="empty">אין חשבונות במצב זה.</p>';
-   $$('[data-user]').forEach(b=>b.onclick=async()=>{const [id,status]=b.dataset.user.split(':');if(!confirm('לשנות את מצב החשבון ל־'+states[status]+'?'))return;try{b.disabled=true;await api('admin/user','POST',{id,status});await admin();toast('מצב החשבון עודכן ונרשם ביומן.')}catch(e){b.disabled=false;toast(e.message)}});
-   $$('[data-role]').forEach(b=>b.onclick=()=>{const [id,role]=b.dataset.role.split(':'),u=r.users.find(x=>x.id===id);modal(role==='admin'?'מינוי מנהל נוסף':'הסרת הרשאת ניהול',`<p>${esc(u.display_name)} · ${esc(u.handle)}</p><p class="pending">${role==='admin'?'המנהל יוכל לאשר ולחסום משתמשים, לערוך תקצירים ולהסתיר תוכן.':'החשבון יחזור להיות משתמש רגיל ומאושר לכתיבה.'} ההתחברויות הקיימות שלו ינותקו ויידרש להתחבר שוב.</p><form id="roleForm" class="formgrid">${field('הסיסמה שלך לאישור','currentPassword','password','','required maxlength="128" autocomplete="current-password"')}${end(role==='admin'?'אישור מינוי למנהל':'אישור הסרת הרשאה')}</form>`);wire('#roleForm',async f=>{await api('admin/role','POST',{id,role,currentPassword:val(f,'currentPassword')});await admin();$('#adminFilter').value='all';$('#adminFilter').dispatchEvent(new Event('change'));toast('הרשאת הניהול עודכנה. יש להתחבר מחדש בחשבון ששונה.')})});
-  }
-  $('#adminFilter').onchange=listUsers;listUsers();
-  $$('[data-prop]').forEach(b=>b.onclick=async()=>{const [id,status]=b.dataset.prop.split(':');try{await api('admin/proposal','POST',{id,status});admin()}catch(e){toast(e.message)}});
- }catch(e){toast(e.message)}
+  const r=await api('admin?status='+encodeURIComponent(filter)+'&offset='+offset);
+  if(!current())return;
+  if(offset&&!r.users.length){await admin(filter,Math.max(0,offset-100));return}
+  const states={pending:'ממתין לאישור',approved:'מאושר לכתיבה',blocked:'חסום',admin:'מנהל',member:'משתמש'};
+  const count=k=>r.totals?.find(x=>x.status===k)?.count||0;
+  adminCountRequest++;adminCount=count('pending');renderAdminBadge();
+  const filterNames={pending:'ממתינים לאישור',all:'כל החשבונות',approved:'מאושרים',blocked:'חסומים'};
+  const total=filter==='all'?r.totals.reduce((a,x)=>a+x.count,0):count(filter);
+  const users=r.users.map(u=>{
+   const awaiting=u.status==='pending',verified=!!u.email_verified_at;
+   return `<div class="adminitem"><div class="admin-user-head"><b>${esc(u.display_name)}</b><span class="admin-state ${awaiting&&verified?'ready':''}">${awaiting?(verified?'ממתין לאישור הגבאי':'ממתין לאימות מייל'):esc(states[u.status])}</span></div><small>שם כניסה: ${esc(u.handle)} · ${u.is_owner?'בעל האתר':esc(states[u.role])} · ${u.email?esc(u.email)+(verified?' · מייל מאומת':' · מייל לא מאומת'):'חסר מייל'} · נרשם ${esc(fmt(u.created_at))}</small>${u.application_note?`<p class="question">הערת הרשמה: ${esc(u.application_note)}</p>`:''}${u.reviewed_at?`<small>עדכון אחרון: ${esc(fmt(u.reviewed_at))}</small>`:''}<div class="formactions">${u.role==='member'?`${u.status!=='approved'?`<button class="btn small" data-user="${esc(u.id)}:approved" ${verified?'':'disabled title="יש להמתין לאימות כתובת המייל"'}>אישור לכתיבה</button>`:''}${u.status!=='pending'?`<button class="btn small outline" data-user="${esc(u.id)}:pending">השהיה</button>`:''}${u.status!=='blocked'?`<button class="btn small danger" data-user="${esc(u.id)}:blocked">חסימה</button>`:''}`:''}${me.isOwner&&!u.is_owner&&u.status==='approved'?`<button class="btn small ${u.role==='admin'?'danger':'light'}" data-role="${esc(u.id)}:${u.role==='admin'?'member':'admin'}">${u.role==='admin'?'הסרת הרשאת ניהול':'מינוי למנהל'}</button>`:''}</div></div>`;
+  }).join('');
+  root.innerHTML=`<div class="adminstats"><div><b>${count('pending')}</b><small>ממתינים לאישור</small></div><div><b>${r.ready}</b><small>מתוכם אימתו מייל וניתן לאשר</small></div><div><b>${count('approved')}</b><small>מאושרים (כולל מנהלים)</small></div><div><b>${count('blocked')}</b><small>חסומים</small></div></div><div class="sectiontitle"><h2>בקשות הרשמה ומשתתפים</h2><button id="adminRefresh" class="btn outline">רענון</button></div><label class="field">סינון<select id="adminFilter">${options(filterNames,filter)}</select></label><p class="muted">מוצגים ${r.users.length?offset+1:0}–${offset+r.users.length} מתוך ${total} חשבונות. בקשה עם מייל מאומת ניתנת לאישור לכתיבה.</p><div id="adminUsers">${users||'<p class="empty">אין חשבונות במצב זה.</p>'}</div><div class="study-buttons">${offset?'<button class="btn outline" id="adminPrev">העמוד הקודם</button>':''}${r.more?'<button class="btn outline" id="adminNext">העמוד הבא</button>':''}</div>${r.pendingMail?`<p class="pending">יש ${esc(r.pendingMail)} הודעות בתור המייל. המערכת תנסה לשלחן שוב.</p>`:''}<details class="study-fold"><summary>כלי ניהול נוספים</summary><p class="muted">חסימה מונעת כניסה וכתיבה; אינה מוחקת פרסומים. הערות הרשמה פרטיות למנהלים.</p>${me.isOwner?'<p>למינוי מנהל נוסף: בחרו ״כל החשבונות״, אשרו את המשתמש לכתיבה ולחצו ״מינוי למנהל״.</p>':''}${page?'<button class="btn outline" id="adminContent">ניהול מבנה ותוכן הסוגיות</button>':''}<h3>הצעות ענפים ותיקונים · ${r.proposals.length}</h3>${r.proposals.map(p=>`<div class="adminitem"><b>${esc(p.title)}</b><small> · ${esc(p.display_name)} · ${esc(p.status)}</small><p>${esc(p.text)}</p><div class="formactions"><button class="btn small" data-prop="${esc(p.id)}:reviewed">נבדק</button><button class="btn small outline" data-prop="${esc(p.id)}:closed">סגור</button></div></div>`).join('')||'<p class="muted">אין הצעות.</p>'}<details class="adminaudit"><summary>יומן ניהול (30 פעולות אחרונות)</summary>${(r.audit||[]).map(a=>`<div class="adminitem"><b>${esc(a.display_name)}</b> · ${a.action==='user_role'?'הרשאת ניהול':'מצב חשבון'} · ${esc(states[a.old_status]||a.old_status)} ← ${esc(states[a.new_status]||a.new_status)}<small> · ${esc(fmt(a.created_at))}</small></div>`).join('')||'<p class="muted">אין פעולות קודמות.</p>'}</details></details>`;
+  const find=s=>root.querySelector(s);
+  find('#adminFilter').onchange=e=>admin(e.target.value);
+  find('#adminRefresh').onclick=()=>admin(filter,offset);
+  if(find('#adminPrev'))find('#adminPrev').onclick=()=>admin(filter,Math.max(0,offset-100));
+  if(find('#adminNext'))find('#adminNext').onclick=()=>admin(filter,offset+100);
+  if(find('#adminContent'))find('#adminContent').onclick=()=>{
+   modal('ניהול תוכן הסוגיות',`<form id="adminTopicChoice" class="formgrid">${sel('בחרו סוגיה','tid',Object.fromEntries(data.topics.map(t=>[t.id,t.title])),topic?.id)}${end('ניהול הסוגיה')}</form>`);
+   wire('#adminTopicChoice',async f=>{const tid=val(f,'tid');close();select(tid);await studyManage()});
+  };
+  root.querySelectorAll('[data-user]').forEach(b=>b.onclick=async()=>{
+   const [id,status]=b.dataset.user.split(':');if(!confirm('לשנות את מצב החשבון ל־'+states[status]+'?'))return;
+   try{b.disabled=true;await api('admin/user','POST',{id,status});await admin(filter,offset);toast('מצב החשבון עודכן ונרשם ביומן.')}catch(e){b.disabled=false;toast(e.message)}
+  });
+  root.querySelectorAll('[data-role]').forEach(b=>b.onclick=()=>{
+   const [id,role]=b.dataset.role.split(':'),u=r.users.find(x=>x.id===id);
+   modal(role==='admin'?'מינוי מנהל נוסף':'הסרת הרשאת ניהול',`<p>${esc(u.display_name)} · ${esc(u.handle)}</p><p class="pending">${role==='admin'?'המנהל יוכל לאשר ולחסום משתמשים, לערוך תקצירים ולהסתיר תוכן.':'החשבון יחזור להיות משתמש רגיל ומאושר לכתיבה.'} ההתחברויות הקיימות שלו ינותקו ויידרש להתחבר שוב.</p><form id="roleForm" class="formgrid">${field('הסיסמה שלך לאישור','currentPassword','password','','required maxlength="128" autocomplete="current-password"')}${end(role==='admin'?'אישור מינוי למנהל':'אישור הסרת הרשאה')}</form>`);
+   wire('#roleForm',async f=>{await api('admin/role','POST',{id,role,currentPassword:val(f,'currentPassword')});await admin(filter,offset);toast('הרשאת הניהול עודכנה. יש להתחבר מחדש בחשבון ששונה.')});
+  });
+  root.querySelectorAll('[data-prop]').forEach(b=>b.onclick=async()=>{const [id,status]=b.dataset.prop.split(':');try{await api('admin/proposal','POST',{id,status});admin(filter,offset)}catch(e){toast(e.message)}});
+ }catch(e){
+  if(!current())return;
+  root.innerHTML=`<p class="pending">${esc(e.message)}</p><button class="btn outline" id="adminRetry">בדיקת החשבון וטעינה מחדש</button>`;
+  root.querySelector('#adminRetry').onclick=async()=>{await refreshMe();if(atAdmin)renderAdminPage();else if(canAdmin()&&me.emailVerified)admin(filter,offset);else account()};
+ }
 }
 function guide(){modal('כללי בית המדרש',`<div class="formgrid"><div class="listbox scope-rule"><h3>יסוד בית המדרש — בירור סוגיות בהלכה בלבד</h3><p>${esc(scopeRule)}</p></div><div class="listbox"><h3>א. מבררים טענה אחת</h3> בוחרים ענף מתאים. אם נושא חסר, מוסיפים פרק או ענף חדש. כל משתתף מאושר יכול לייסד סוגיה שלמה.</div><div class="listbox"><h3>ב. עמדה מסודרת</h3> תמצית, ראיות, מענה לקושיות ומראה מקום מדויק. אפשר להציג צד שלישי.</div><div class="listbox"><h3>ג. מעדכנים במקום להכפיל</h3> לכל משתתף הודעה אחת בענף, הכוללת את עמדתו, ראיותיו והערותיו. יש לעדכן את ההודעה הקיימת; המענים לדבריו של חבר נשמרים בתוכה, והגרסאות נשמרות לעיון.</div><div class="listbox"><h3>כתיבה בשם אחד</h3><p>${esc(identityRule)}</p></div><div class="listbox"><h3>ד. שמירת כבוד והבחנת מקורות</h3> אין לתקוף אישית. מציינים אם דבר הוא ציטוט, פירוש, השערה או תצפית. אין להכריע למעשה מתוך האתר.</div><div class="listbox"><h3>ה. ניהול ואישור</h3> המנהלים מאשרים חשבונות, מעדכנים תקציר ונקודות מוסכמות ויכולים להסתיר תוכן שאינו מתאים. בעל האתר רשאי למנות מנהלים נוספים.</div><div class="listbox"><h3>ו. פניות פרטיות</h3> אפשר לפנות למשתתף אחר לצורך הלימוד. אין להטריד, לפרסם הודעה פרטית של אחר ללא רשותו או להשתמש בתיבה לעקיפת כללי בית המדרש. כל משתתף יכול לחסום פניות.</div></div>`)}
 function privacy(){modal('פרטיות וכללי פרסום','<p>שם התצוגה, עמדות, גרסאות ותגובות מוצגים לציבור. שם הכניסה, כתובת המייל וגיבוב הסיסמה אינם מוצגים לציבור. המייל משמש לאימות, לאיפוס סיסמה ולהתראות למנהלים. המנהלים רואים שמות כניסה, מצב חשבון והערות ההרשמה הפרטיות, והמערכת שומרת יומן שינויי אישור; אין לפרסם פרטים אישיים של אחרים. לשרת נשמרים מזהה התחברות ומוני הגבלת קצב זמניים; ספק האחסון עשוי לנהל יומני אבטחה. הודעות פרטיות אינן פומביות, אינן מופיעות בחיפוש או ביומן הסוגיה, ואינן מוצגות למנהל דרך ממשק האתר. הן נשמרות במסד הנתונים ואינן מוצפנות מקצה לקצה; לבעל גישה ישירה למסד הנתונים עשויה להיות גישה אליהן. בקשות להסרת תוכן או חשבון ניתן להעביר לעורך באמצעות הצעה או דרך פרטי הקשר שיפרסם מנהל האתר.</p>')}
@@ -193,7 +253,7 @@ function search(q){
   }catch(e){if(generation===searchGeneration)el.innerHTML='<p class="muted">'+esc(e.message)+'</p>'}
  },280);
 }
-$('#account').onclick=account;$('#help').onclick=guide;$('#rulesFooter').onclick=guide;$('#privacy').onclick=privacy;$('#close').onclick=close;$('#homeLink').onclick=e=>{e.preventDefault();showHome()};$('#menu').onclick=e=>{e.stopPropagation();document.body.classList.toggle('navopen')};$('#search').oninput=e=>search(e.target.value);document.addEventListener('click',e=>{if(!e.target.closest('.searchwrap'))$('#results').hidden=true;if(document.body.classList.contains('navopen')&&!e.target.closest('#sidebar,#menu'))document.body.classList.remove('navopen')});window.addEventListener('popstate',()=>{if(!booting)fromHash()});window.addEventListener('hashchange',()=>{if(booting)return;const [t,b]=location.hash.slice(1).split('/');if((!t||t==='home')? !atHome:atHome||t!==topic.id||(b||null)!==(branch?.id||chapter?.id||null))fromHash()});const studyOriginal=structuredClone(data.topics);
+$('#account').onclick=account;$('#help').onclick=guide;$('#rulesFooter').onclick=guide;$('#privacy').onclick=privacy;$('#close').onclick=close;$('#homeLink').onclick=e=>{e.preventDefault();showHome()};$('#menu').onclick=e=>{e.stopPropagation();document.body.classList.toggle('navopen')};$('#search').oninput=e=>search(e.target.value);document.addEventListener('click',e=>{if(!e.target.closest('.searchwrap'))$('#results').hidden=true;if(document.body.classList.contains('navopen')&&!e.target.closest('#sidebar,#menu'))document.body.classList.remove('navopen')});window.addEventListener('popstate',()=>{if(!booting)fromHash()});window.addEventListener('hashchange',()=>{if(booting)return;const [t,b]=location.hash.slice(1).split('/');if(t==='admin'&&!b?!atAdmin:atAdmin||((!t||t==='home')?!atHome:atHome||t!==topic.id||(b||null)!==(branch?.id||chapter?.id||null)))fromHash()});const studyOriginal=structuredClone(data.topics);
 function comparisonMarkup(t,d,selected,bid='',forPrint=false,mode='all'){
  const columns=fn=>`<div class="study-compare-grid" style="--study-cols:${selected.length}">${selected.map(u=>`<div class="study-compare-col"><h4>${forPrint?esc(u.name):authorButton(u.id,u.name)}</h4>${fn(u.id)||'<p class="muted">טרם נכתבו דברים בתחום זה.</p>'}</div>`).join('')}</div>`;
  const note=p=>`<article><div class="kicker">${esc(proofKinds[p.kind]||p.kind)} · ${esc(p.resourceTitle||'ראיה')}</div>${p.quotation?`<blockquote>${esc(p.quotation)}</blockquote>`:''}<p class="study-text">${esc(p.body)}</p></article>`;
@@ -385,7 +445,7 @@ function installDraft(form){
 }
 const proofKinds={"support":"חיזוק הראיה","objection":"דחייה / קושיה","answer":"יישוב / תשובה","question":"בקשת בירור","clarification":"הבהרה"},verdicts={"agree":"מסכים","disagree":"חולק","uncertain":"טעון בירור"};
 function showHome(hash=true){
- atHome=true;topic=data.topics[0];branch=null;chapter=null;seq++;live={positions:[],comments:[],editorial:null};opened.clear();
+ atAdmin=false;adminSerial++;atHome=true;topic=data.topics[0];branch=null;chapter=null;seq++;live={positions:[],comments:[],editorial:null};opened.clear();
  if(hash)history.pushState(null,'','#home');render();if(hash)scrollTo(0,0);
 }
 function renderHome(){
@@ -850,10 +910,11 @@ async function privateThread(peerId,before=null){
   if(r.messages.length){try{const read=await api('private/read','POST',{userId:peerId,through:r.messages.at(-1).id});if(uid===me?.id){privateCount=read.unread;renderPrivateBadge()}}catch{}}
  }catch(e){if(uid===me?.id&&gen===privateGeneration)toast(e.message)}
 }
+$('#adminAccessButton').onclick=()=>openAdminPage();
 $('#privateMessages').onclick=()=>privateInbox();
 document.addEventListener('click',e=>{const a=e.target.closest('[data-author-id]');if(a){e.preventDefault();authorProfile(a.dataset.authorId);return}const b=e.target.closest('[data-private-user]');if(b){e.preventDefault();privateThread(b.dataset.privateUser)}});
 $('#modal').addEventListener('close',()=>{privateGeneration++;profileSerial++});
 notice('טוען את בית המדרש…');label();
 (async()=>{try{await refreshMe();await loadStudyTree();}finally{booting=false;fromHash();label();if(preview)notice('');updateStudyBadge()}})().catch(e=>{notice('אירעה תקלה בטעינת האתר. נסו לרענן את הדף.');console.error(e)});
-setInterval(()=>{if(!document.hidden){updateStudyBadge();updatePrivateBadge()}},30000);
+setInterval(()=>{if(!document.hidden){updateStudyBadge();updatePrivateBadge();updateAdminBadge()}},30000);
 })();

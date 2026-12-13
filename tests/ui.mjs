@@ -47,10 +47,27 @@ try{
  await verifyEmail(member,'ui-member@example.test');await member.goto(base+'/#'+tid+'/'+bid);
  await member.locator('#write').click();await expect(member.locator('#modalTitle')).toContainText('ממתין לאישור');await member.locator('#close').click();
  assert(mails.some(m=>m.to[0].email==='ui-owner@example.test'&&m.subject==='בקשת הרשמה חדשה — בית המדרש'));
- await owner.locator('#account').click();await owner.locator('#adminOpen').click();
+
+ // The administrator has a visible, dedicated dashboard from every page.
+ await expect(member.locator('#adminAccess')).toBeHidden();
+ await member.goto(base+'/#admin');
+ await expect(member.locator('#adminPanel')).toContainText('אינו חשבון מנהל');
+ await expect(member.locator('#adminUsers')).toHaveCount(0);
+ await member.goto(base+'/#'+tid+'/'+bid);
+ await owner.reload();
+ await expect(owner.locator('#adminAccessButton')).toBeVisible();
+ await expect(owner.locator('#adminPendingBadge')).toHaveText('1 ממתינים לאישור');
+ await owner.locator('#adminAccessButton').click();
+ await expect(owner.locator('#main h1')).toHaveText('ניהול בית המדרש');
+ await expect(owner.locator('#adminUsers')).toContainText('ממתין לאישור הגבאי');
+ assert.equal(new URL(owner.url()).hash,'#admin');
  owner.once('dialog',d=>d.accept());
  await owner.locator('#adminUsers .adminitem').filter({hasText:memberHandle}).getByRole('button',{name:'אישור לכתיבה',exact:true}).click();
- await expect(owner.locator('#adminUsers')).not.toContainText('משתתף הבדיקה');await owner.locator('#close').click();
+
+ await expect(owner.locator('#adminUsers')).toContainText('אין חשבונות במצב זה');
+ await expect(owner.locator('#adminPendingBadge')).toHaveText('אין בקשות ממתינות');
+ await owner.locator('#adminHome').click();await expect(owner.locator('#main h1')).toHaveText('בית המדרש הערוך');
+ await owner.goto(base+'/#'+tid+'/'+bid);
  assert(mails.some(m=>m.to[0].email==='ui-member@example.test'&&m.subject==='החשבון אושר — בית המדרש'));
  await member.locator('#account').click();await member.locator('#checkAccount').click();
  await member.locator('#editProfile').click();await member.locator('[name=name]').fill('משתתף מעודכן');await member.locator('[name=currentPassword]').fill(pass);
@@ -184,6 +201,21 @@ try{
  await member.goto(base+'/#reset-password/'+reset);await member.locator('#emailActionForm [name=password]').fill('New-UI-password-123');await member.locator('#emailActionForm [name=confirmPassword]').fill('New-UI-password-123');
  await member.locator('#emailActionForm [type=submit]').click();await expect(member.locator('#modalTitle')).toHaveText('הסיסמה עודכנה');await member.locator('#emailActionDone').click();
  await member.locator('[name=handle]').fill(memberHandle);await member.locator('[name=password]').fill('New-UI-password-123');await member.locator('#authForm [type=submit]').click();await expect(member.locator('#account')).toHaveText('משתתף מעודכן');
+
+ // Direct link works on mobile for a verified additional administrator.
+ await member.goto(base+'/#admin');
+ await expect(member.locator('#adminAccessButton')).toBeVisible();
+ await expect(member.locator('#adminPanel')).toContainText('בקשות הרשמה ומשתתפים');
+ await member.locator('#adminFilter').selectOption('all');
+ await expect(member.locator('#adminUsers')).toContainText('משתתף מעודכן');
+ await expect(member.locator('#adminUsers [data-role]')).toHaveCount(0);
+ assert.equal(await member.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+ // Logged-out direct link shows only a login prompt, never administrator records.
+ await member.locator('#account').click();await member.locator('#logout').click();
+ await expect(member.locator('#adminLogin')).toBeVisible();await expect(member.locator('#adminAccess')).toBeHidden();await expect(member.locator('#adminUsers')).toHaveCount(0);
+ await member.locator('#adminLogin').click();
+ await member.locator('[name=handle]').fill(memberHandle);await member.locator('[name=password]').fill('New-UI-password-123');
+ await member.locator('#authForm [type=submit]').click();await expect(member.locator('#adminPanel')).toContainText('בקשות הרשמה ומשתתפים');
  await owner.locator('#close').click();mkdirSync('test-results',{recursive:true});await owner.screenshot({path:'test-results/desktop.png',fullPage:true});await member.screenshot({path:'test-results/mobile.png',fullPage:true});
  assert.deepEqual(errors,[]);
  console.log('UI passed: registration and email verification, approval emails, additional admin appointment, content and history, mobile layout, email password reset. No real messages sent.');

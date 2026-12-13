@@ -113,7 +113,7 @@ async function registrationNotices(db,env,user) {
     const email=emailAddress({email:env.REGISTRATION_NOTIFY_EMAIL});recipients.set(email,email);
   }
   const origin=checkMail(env).origin;
-  const message=`בקשת הרשמה חדשה לבית המדרש\n\nכינוי: ${user.display_name}\nשם כניסה: ${user.handle}\n\n${user.application_note?'הערה למנהלים: '+user.application_note+'\n\n':''}לאישור הבקשה, היכנסו לניהול המשתמשים באתר:\n${origin}/\n\nיש להמתין לאימות כתובת המייל של המשתמש לפני אישורו לכתיבה.`;
+  const message=`בקשת הרשמה חדשה לבית המדרש\n\nכינוי: ${user.display_name}\nשם כניסה: ${user.handle}\n\n${user.application_note?'הערה למנהלים: '+user.application_note+'\n\n':''}לאישור הבקשה, היכנסו לניהול המשתמשים באתר:\n${origin}/#admin\n\nיש להמתין לאימות כתובת המייל של המשתמש לפני אישורו לכתיבה.`;
   return Promise.all([...recipients.values()].map(async email=>queuedMail(db,{id:'registration:'+user.id+':'+await sha(email.toLowerCase()),email,subject:'בקשת הרשמה חדשה — בית המדרש',text:message})));
 }
 async function notifyPendingRegistrations(db,env,admin) {
@@ -121,7 +121,7 @@ async function notifyPendingRegistrations(db,env,admin) {
   const pending=await db.prepare("SELECT display_name,handle,email_verified_at FROM users WHERE role='member' AND status='pending' ORDER BY created_at DESC LIMIT 100").all();
   if(!pending.results.length) return;
   const details=pending.results.map(u=>`${u.display_name} (${u.handle}) — ${u.email_verified_at?'מייל מאומת':'ממתין לאימות מייל'}`).join('\n');
-  const message=`כתובת המייל שלך אומתה. מעתה יישלחו אליך התראות על בקשות הרשמה חדשות.\n\nבקשות הרשמה שממתינות כבר לאישור (עד 100 בקשות):\n${details}\n\nלניהול הבקשות:\n${checkMail(env).origin}/`;
+  const message=`כתובת המייל שלך אומתה. מעתה יישלחו אליך התראות על בקשות הרשמה חדשות.\n\nבקשות הרשמה שממתינות כבר לאישור (עד 100 בקשות):\n${details}\n\nלניהול הבקשות:\n${checkMail(env).origin}/#admin`;
   await queuedMail(db,{id:'pending-registrations:'+admin.id+':'+await sha(admin.email),email:admin.email,subject:'בקשות הרשמה ממתינות — בית המדרש',text:message}).run();
   await flushMail(db,env);
 }
@@ -157,7 +157,7 @@ async function api(req, env) {
   const routes = {
     ...studyRoutes,...privateRoutes,
     me:'GET', register:'POST', login:'POST', recover:'POST', 'password/reset':'POST', 'email/verify':'POST', 'email/resend':'POST', logout:'POST', profile:'PUT', branch:'GET', position:'PUT', comment:'POST', history:'GET', proposal:'POST',
-    admin:'GET', 'admin/user':'POST', 'admin/role':'POST', 'admin/editorial':'PUT', 'admin/moderate':'POST', 'admin/proposal':'POST'
+    admin:'GET', 'admin/pending-count':'GET', 'admin/user':'POST', 'admin/role':'POST', 'admin/editorial':'PUT', 'admin/moderate':'POST', 'admin/proposal':'POST'
   };
   if (!Object.hasOwn(routes, path)) fail(404, 'הפעולה לא נמצאה.');
   if (routes[path] !== method) fail(405, 'שיטת בקשה אינה נתמכת.');
@@ -343,15 +343,25 @@ async function api(req, env) {
     return json({ok:true});
   }
   requireUser(user,true,true);
+  if (path === 'admin/pending-count') {
+    const r=await db.prepare("SELECT COUNT(*) AS pending,COALESCE(SUM(email_verified_at IS NOT NULL),0) AS ready FROM users WHERE status='pending' AND role='member'").first();
+    return json(r);
+  }
   if (path === 'admin') {
-    const [users,totals,proposals,audit,mailQueue]=await db.batch([
-      db.prepare('SELECT id,handle,display_name,email,email_verified_at,role,status,is_owner,application_note,created_at,reviewed_at FROM users ORDER BY created_at DESC LIMIT 500'),
+    const filter=url.searchParams.get('status')||'all';
+    if(!['all','pending','approved','blocked'].includes(filter))fail(400,'סינון לא תקין.');
+    const offset=Number(url.searchParams.get('offset')||0);
+    if(!Number.isSafeInteger(offset)||offset<0||offset>1000000)fail(400,'מספר עמוד לא תקין.');
+    const size=url.searchParams.has('status')?100:500;
+    const [users,totals,proposals,audit,mailQueue,ready]=await db.batch([
+      db.prepare("SELECT id,handle,display_name,email,email_verified_at,role,status,is_owner,application_note,created_at,reviewed_at FROM users WHERE (?='all' OR status=?) ORDER BY CASE WHEN status='pending' THEN 0 ELSE 1 END,CASE WHEN status='pending' AND email_verified_at IS NOT NULL THEN 0 ELSE 1 END,created_at DESC,id LIMIT ? OFFSET ?").bind(filter,filter,size+1,offset),
       db.prepare('SELECT status,COUNT(*) AS count FROM users GROUP BY status'),
       db.prepare('SELECT p.*,u.display_name FROM proposals p JOIN users u ON u.id=p.user_id ORDER BY created_at DESC LIMIT 500'),
       db.prepare("SELECT a.*,u.display_name FROM audit a JOIN users u ON u.id=a.user_id WHERE a.action IN ('user_status','user_role') ORDER BY a.id DESC LIMIT 30"),
-      db.prepare('SELECT COUNT(*) count FROM mail_outbox')
+      db.prepare('SELECT COUNT(*) count FROM mail_outbox'),
+      db.prepare("SELECT COUNT(*) AS count FROM users WHERE status='pending' AND role='member' AND email_verified_at IS NOT NULL")
     ]);
-    return json({users:users.results,totals:totals.results,proposals:proposals.results,audit:audit.results,pendingMail:mailQueue.results[0].count});
+    return json({users:users.results.slice(0,size),totals:totals.results,proposals:proposals.results,audit:audit.results,pendingMail:mailQueue.results[0].count,ready:ready.results[0].count,offset,more:users.results.length>size});
   }
   if (path === 'admin/role') {
     if (!user.is_owner) fail(403,'רק בעל האתר רשאי למנות מנהלים ולהסיר הרשאת ניהול.');
