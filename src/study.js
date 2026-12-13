@@ -5,7 +5,7 @@ export const studyRoutes = {
  ...communityRoutes,
  'study/tree':'GET','study/structure':'PUT','study/resource':'PUT','study/compare':'GET','study/summaries':'GET',
  'study/summary':'PUT','study/edit':'PUT','study/history':'GET','study/activity':'GET',
- 'study/watches':'GET','study/watch':'PUT','study/inbox':'GET','study/read':'POST'
+ 'study/watches':'GET','study/watch':'PUT','study/inbox':'GET','study/read':'POST','study/progress':'GET','study/visit':'POST','study/report':'POST','study/reports':'GET','study/report-review':'PUT'
 };
 const all=(db,s,...a)=>db.prepare(s).bind(...a).all().then(r=>r.results);
 const first=(db,s,...a)=>db.prepare(s).bind(...a).first();
@@ -247,6 +247,63 @@ export async function studyApi(path,{db,user,d,url,env,h}) {
   const args=n.kind==='chapter'?[n.id,n.id]:[n.id];
   const rows=await all(db,eventSelect+' WHERE '+scope+' AND e.id<? '+(admin?'':' AND '+publicEvent+" AND e.action<>'hide'")+' ORDER BY e.id DESC LIMIT 101',...args,before);
   return json({events:rows.slice(0,100).map(eventView),more:rows.length>100});
+ }
+ if(path==='study/progress'){
+  const t=await getTopic(),uid=user?.id||null;
+  const [branches,authors,proofAuthors,evidence,events,seen]=await Promise.all([
+   all(db,"SELECT n.id,n.parent_id AS chapter_id FROM study_nodes n WHERE n.topic_id=? AND n.kind='branch' AND "+active('n'),t.id),
+   all(db,"SELECT n.id AS branch_id,p.user_id FROM positions p JOIN study_nodes n ON n.id=p.branch_id WHERE n.topic_id=? AND p.hidden=0 AND "+active('n')+" UNION SELECT n.id AS branch_id,c.user_id FROM comments c JOIN study_nodes n ON n.id=c.branch_id LEFT JOIN positions p ON p.id=c.target_id WHERE n.topic_id=? AND "+commentVisible('c','p')+" AND "+active('n'),t.id,t.id),
+   all(db,"SELECT DISTINCT n.id AS branch_id,pp.user_id FROM study_proof_posts pp JOIN study_nodes n ON n.id=pp.branch_id JOIN study_resources pr ON pr.id=pp.resource_id WHERE n.topic_id=? AND "+proofVisible('pp','pr','n'),t.id),
+   all(db,"SELECT j.value AS branch_id,COUNT(*) AS count FROM study_resources r JOIN json_each(r.payload,'$.branches') j JOIN study_nodes n ON n.id=j.value WHERE r.topic_id=? AND r.kind='evidence' AND r.archived=0 AND "+active('n')+" GROUP BY j.value",t.id),
+   all(db,"SELECT e.node_id,MAX(e.id) AS cursor,MAX(e.created_at) AS latest FROM study_events e JOIN study_nodes n ON n.id=e.node_id WHERE n.topic_id=? AND n.kind='branch' AND e.action<>'hide' AND "+publicEvent+" GROUP BY e.node_id",t.id),
+   uid?all(db,"SELECT v.branch_id,v.cursor FROM study_branch_seen v JOIN study_nodes n ON n.id=v.branch_id WHERE v.user_id=? AND n.topic_id=?",uid,t.id):Promise.resolve([])
+  ]);
+  const byId=new Map(branches.map(b=>[b.id,{id:b.id,chapterId:b.chapter_id,users:new Set(),evidence:0,cursor:0,latest:null,seen:0,visited:false}]));
+  for(const r of [...authors,...proofAuthors])byId.get(r.branch_id)?.users.add(r.user_id);
+  for(const r of evidence){const b=byId.get(r.branch_id);if(b)b.evidence=r.count}
+  for(const r of events){const b=byId.get(r.node_id);if(b){b.cursor=r.cursor;b.latest=r.latest}}
+  for(const r of seen){const b=byId.get(r.branch_id);if(b){b.seen=r.cursor;b.visited=true}}
+  return json({branches:[...byId.values()].map(({users,...b})=>({...b,writers:users.size,unread:!!uid&&b.cursor>b.seen}))});
+ }
+ if(path==='study/visit'){
+  requireUser(user);
+  const n=await readNode(db,d.branchId,'branch',fail);
+  if(!Number.isSafeInteger(d.cursor)||d.cursor<0)fail(400,'ערך לא תקין.');
+  const max=(await first(db,'SELECT COALESCE(MAX(id),0) AS cursor FROM study_events WHERE node_id=?',n.id)).cursor;
+  await db.prepare('INSERT INTO study_branch_seen(user_id,branch_id,cursor) VALUES(?,?,?) ON CONFLICT(user_id,branch_id) DO UPDATE SET cursor=MAX(cursor,excluded.cursor)').bind(user.id,n.id,Math.min(d.cursor,max)).run();
+  return json({ok:true});
+ }
+ if(path==='study/report'){
+  requireUser(user,false,true);
+  const type=choice(d.type,['node','resource','position','comment','summary','proof']),eid=text(d,'id',160,true),reason=text(d,'reason',2000,true);
+  let nodeId;
+  if(type==='node'){nodeId=(await readNode(db,eid,null,fail)).id}
+  else if(type==='resource'){
+   const r=await first(db,"SELECT * FROM study_resources WHERE id=? AND archived=0 AND kind='evidence'",eid);if(!r)fail(404,'הפריט אינו גלוי.');nodeId=(await topicMeta(db,r.topic_id,fail)).id;
+  }else if(type==='proof'){
+   const r=await first(db,'SELECT pp.branch_id FROM study_proof_posts pp JOIN study_resources pr ON pr.id=pp.resource_id JOIN study_nodes n ON n.id=pp.branch_id WHERE pp.id=? AND '+proofVisible('pp','pr','n'),eid);if(!r)fail(404,'הפריט אינו גלוי.');nodeId=r.branch_id;
+  }else{
+   const item=await first(db,'SELECT * FROM '+entityTables[type]+' WHERE id=? AND hidden=0',eid);if(!item)fail(404,'הפריט אינו גלוי.');
+   if(type==='comment'&&!await first(db,'SELECT c.id FROM comments c LEFT JOIN positions p ON p.id=c.target_id WHERE c.id=? AND '+commentVisible('c','p'),eid))fail(404,'הפריט אינו גלוי.');
+   nodeId=(await readNode(db,item.branch_id||item.topic_id,null,fail)).id;
+  }
+  try{await db.prepare("INSERT INTO study_reports(id,reporter_id,node_id,entity_type,entity_id,reason,status,created_at,updated_at) VALUES(?,?,?,?,?,?,'open',?,?)").bind(id(),user.id,nodeId,type,eid,reason,stamp(),stamp()).run()}
+  catch(e){if(/UNIQUE constraint/i.test(e.message))fail(409,'כבר קיימת פנייה על פריט זה.');throw e}
+  return json({ok:true});
+ }
+ if(path==='study/reports'){
+  requireUser(user,true,true);
+  const status=q('status')||'open',offset=Number(q('offset')||0);if(!['open','closed','all'].includes(status)||!Number.isSafeInteger(offset)||offset<0||offset>1000000)fail(400,'ערך לא תקין.');
+  const rows=await all(db,"SELECT r.*,u.display_name AS reporter,n.topic_id,json_extract(n.payload,'$.title') AS title,v.display_name AS reviewer FROM study_reports r JOIN users u ON u.id=r.reporter_id JOIN study_nodes n ON n.id=r.node_id LEFT JOIN users v ON v.id=r.reviewed_by WHERE (?='all' OR r.status=?) ORDER BY r.created_at DESC,r.id LIMIT 101 OFFSET ?",status,status,offset);
+  const totals=await all(db,'SELECT status,COUNT(*) AS count FROM study_reports GROUP BY status');
+  return json({reports:rows.slice(0,100),more:rows.length>100,totals});
+ }
+ if(path==='study/report-review'){
+  requireUser(user,true,true);
+  const rid=text(d,'id',80,true),status=choice(d.status,['open','closed']),note=text(d,'note',2000);
+  const r=await db.prepare('UPDATE study_reports SET status=?,review_note=?,reviewed_by=?,updated_at=? WHERE id=? AND updated_at=?').bind(status,note,user.id,stamp(d.expectedUpdatedAt),rid,d.expectedUpdatedAt||'').run();
+  if(!r.meta.changes)fail(409,'הפנייה השתנתה. רעננו.');
+  return json({ok:true});
  }
  if(path==='study/watches'){
   requireUser(user);

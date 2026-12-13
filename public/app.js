@@ -5,7 +5,7 @@ const scopeRule="אין לפתוח או לנהל בבית המדרש שום סו
 let privateGeneration=0,privateCount=0,privateUid=null;
 const activeDrafts=new Set();
 let atAdmin=false,adminSerial=0,adminCount=null,adminCountUid=null,adminCountRequest=0;
-let branchPage=0,branchAuthor=null,branchComments=0,branchFocus=null;
+let branchPage=0,branchAuthor=null,branchComments=0,branchFocus=null,progressMap=new Map(),progressTopic=null,progressRequest=0;
 let booting=true,branchLoaded=false,atHome=false,studyNodes=[],studyResources=[],personalItems=[],searchTimer=null,searchGeneration=0;
 let topic=data.topics[0], branch=null, chapter=null, me=null, online=false, ownerReady=false, live={positions:[],comments:[],editorial:null}, seq=0, target=null, replyComment=null, replyQuote='', draft='', opened=new Set(), timer;
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -36,7 +36,7 @@ function select(tid,bid=null,hash=true,focus=null){
  const current=branch?.id||chapter?.id;
  if(hash)history.pushState(null,'','#'+topic.id+(current?'/'+current:''));
  document.body.classList.remove('navopen');render();if(hash)scrollTo(0,0);
- if(branch)refresh();
+ if(branch)refresh();else loadProgress();
  if(hash&&me&&online)api('community/save','PUT',{kind:'resume',key:topic.id,payload:{nodeId:current||topic.id}}).catch(()=>{});
 }
 function fromHash(){
@@ -59,17 +59,17 @@ function topics(){
  if($('#topicPersonal'))$('#topicPersonal').onclick=personalStudy;
 }
 function sidebar(){
- $('#sidebar').innerHTML=`<div class="kicker">תוכן העניינים</div><h2>${esc(topic.title)}</h2><button id="overview" class="btn outline full">פתיחת הסוגיה</button><input class="sidefilter" id="filter" placeholder="חיפוש בפרקים ובענפים" aria-label="סינון ענפים"><div id="chapters"></div><div class="sidebottom"><button class="btn outline" id="suggest">הוספת פרק או ענף</button>${me?.role==='admin'?'<button class="btn light" id="adminSide">ניהול האתר</button>':''}</div>`;
+ $('#sidebar').innerHTML=`<div class="kicker">תוכן העניינים</div><h2>${esc(topic.title)}</h2><button id="overview" class="btn outline full">פתיחת הסוגיה</button><input class="sidefilter" id="filter" placeholder="חיפוש בפרקים ובענפים" aria-label="סינון ענפים"><label class="field compact-filter">הצגה<select id="progressFilter"><option value="all">כל הענפים</option><option value="active">ענפים שנכתבו בהם דברים</option><option value="disputed">ענפים במחלוקת</option>${me?'<option value="unread">נתחדש מאז ביקורי</option>':''}</select></label><div id="chapters"></div><div class="sidebottom"><button class="btn outline" id="suggest">הוספת פרק או ענף</button>${me?.role==='admin'?'<button class="btn light" id="adminSide">ניהול האתר</button>':''}</div>`;
  function nav(q=''){
-  const n=norm(q);
+  const n=norm(q),mode=$('#progressFilter')?.value||'all';
   $('#chapters').innerHTML=topic.chapters.map(c=>{
-   const bs=c.branches.filter(b=>!n||norm([c.title,b.title,b.summary,...(b.references||[]).map(r=>r.title),...evidenceFor(b).map(e=>e.title)].join(' ')).includes(n));
-   if(n&&!bs.length&&!norm(c.title).includes(n))return '';
-   return `<details class="navchapter ${c.secondary?'secondary-chapter':''}" data-c="${esc(c.id)}" ${n||opened.has(c.id)||chapter?.id===c.id?'open':''}><summary>${esc(c.title)} (${c.branches.length})</summary><div class="branchlist"><button class="branchbtn ${chapter?.id===c.id&&!branch?'active':''}" data-b="${esc(c.id)}">כל הפרק</button>${bs.map(b=>`<button data-b="${esc(b.id)}" class="branchbtn ${b.id===branch?.id?'active':''}">${esc(b.shortTitle||b.title)}</button>`).join('')}</div></details>`;
+   const bs=c.branches.filter(b=>{const p=progressMap.get(b.id);return (mode==='all'||mode==='active'&&p?.writers>0||mode==='disputed'&&b.status==='disputed'||mode==='unread'&&p?.unread)&&(!n||norm([c.title,b.title,b.summary,...(b.references||[]).map(r=>r.title),...evidenceFor(b).map(e=>e.title)].join(' ')).includes(n))});
+   if((mode!=='all'&&!bs.length)||(n&&!bs.length&&!norm(c.title).includes(n)))return '';
+   return `<details class="navchapter ${c.secondary?'secondary-chapter':''}" data-c="${esc(c.id)}" ${n||opened.has(c.id)||chapter?.id===c.id?'open':''}><summary>${esc(c.title)} (${c.branches.length}) <span class="nav-progress" data-chapter-progress="${esc(c.id)}"></span></summary><div class="branchlist"><button class="branchbtn ${chapter?.id===c.id&&!branch?'active':''}" data-b="${esc(c.id)}">כל הפרק</button>${bs.map(b=>`<button data-b="${esc(b.id)}" class="branchbtn ${b.id===branch?.id?'active':''}">${esc(b.shortTitle||b.title)} <small class="nav-progress" data-branch-progress="${esc(b.id)}"></small></button>`).join('')}</div></details>`;
   }).join('')||'<p class="muted">אין פרקים להצגה.</p>';
   $$('[data-b]').forEach(b=>b.onclick=()=>select(topic.id,b.dataset.b));$$('[data-c]').forEach(d=>d.ontoggle=()=>d.open?opened.add(d.dataset.c):opened.delete(d.dataset.c));
  }
- nav();$('#filter').oninput=e=>nav(e.target.value);$('#overview').onclick=()=>select(topic.id);$('#suggest').onclick=()=>quickStructure(chapter?'branch':'chapter');if($('#adminSide'))$('#adminSide').onclick=admin;
+ nav();$('#filter').oninput=e=>{nav(e.target.value);paintProgress()};$('#progressFilter').onchange=()=>{nav($('#filter').value);paintProgress()};paintProgress();$('#overview').onclick=()=>select(topic.id);$('#suggest').onclick=()=>quickStructure(chapter?'branch':'chapter');if($('#adminSide'))$('#adminSide').onclick=admin;
 }
 function rail(){$('#rail').innerHTML='';}
 function timeline(){return `<div class="timelinechart"><div class="chartlabel">שיטת הגאונים — חשבון סכמטי</div><div class="bar"><span class="doubt g1">ספק</span><span class="night g2">לילה</span></div><div class="barcaption"><span>שקיעה · 0</span><span>72 דקות</span></div><div class="chartlabel">רבנו תם — שתי שקיעות</div><div class="bar"><span class="day r1">יום · 58.5</span><span class="doubt r2">ספק</span></div><div class="barcaption"><span>שקיעה ראשונה · 0</span><span>לילה · 72</span></div><p class="muted">המחשה בלבד בהנחת מיל 18 דקות ושעות שוות; אינה קביעה למעשה, ואינה כל פירושי השיטות.</p><table class="calc-table"><thead><tr><th>מיל בדקות</th><th>¾ מיל</th><th>3¼ מיל</th><th>4 מיל</th></tr></thead><tbody>${[18,22.5,24].map(x=>`<tr><td>${x}</td><td>${x*.75}</td><td>${x*3.25}</td><td>${x*4}</td></tr>`).join('')}</tbody></table></div>`}
@@ -81,7 +81,7 @@ function wireCalc(){const lat=$('#calcLat'),mil=$('#calcMil'),ang=$('#calcAngle'
 function evidenceFor(b){return (topic.evidence||[]).filter(e=>e.branches?.includes(b.id))}
 function evidenceCard(e,showBranches=false){
  const rid=topic.id+':'+e.id,r=studyResources.find(x=>x.id===rid);
- return `<article class="evcard"><div class="evheader"><div><small>${esc(e.category)}${e.scholar?' · '+esc(e.scholar):''}${r?.creator?' · '+authorButton(r.creatorId,r.creator):''}</small><h3>${esc(e.title)}</h3></div></div><div class="evsource"><b>מראה מקום:</b> ${src(e.source)}<small>${esc(e.state||'')}</small></div>${e.quotation?`<blockquote class="source-quote study-text">${esc(e.quotation)}</blockquote>`:''}<div class="evpair"><div><b>צד הראיה</b><p class="study-text">${esc(e.claim)}</p></div>${e.reply?`<div><b>דחייה או נקודה לבירור</b><p class="study-text">${esc(e.reply)}</p></div>`:''}</div>${showBranches?`<div class="crosslinks">${(e.branches||[]).map(id=>`<button class="linkbtn" data-jump="${esc(id)}">${esc(branchName(id))} ←</button>`).join('')}</div>`:''}<div class="study-buttons"><button class="btn outline" data-open-proof="${esc(rid)}">ראיה, דחיות ופלפול</button><button class="mini-btn" data-bookmark-proof="${esc(rid)}">שמירת ראיה</button>${me&&(me.role==='admin'||r?.creatorId===me.id)?`<button class="mini-btn" data-edit-proof="${esc(rid)}">עריכה</button>`:''}</div></article>`;
+ return `<article class="evcard"><div class="evheader"><div><small>${esc(e.category)}${e.scholar?' · '+esc(e.scholar):''}${r?.creator?' · '+authorButton(r.creatorId,r.creator):''}</small><h3>${esc(e.title)}</h3></div></div><div class="evsource"><b>מראה מקום:</b> ${src(e.source)}<small>${esc(e.state||'')}</small></div>${e.quotation?`<blockquote class="source-quote study-text">${esc(e.quotation)}</blockquote>`:''}<div class="evpair"><div><b>צד הראיה</b><p class="study-text">${esc(e.claim)}</p></div>${e.reply?`<div><b>דחייה או נקודה לבירור</b><p class="study-text">${esc(e.reply)}</p></div>`:''}</div>${showBranches?`<div class="crosslinks">${(e.branches||[]).map(id=>`<button class="linkbtn" data-jump="${esc(id)}">${esc(branchName(id))} ←</button>`).join('')}</div>`:''}<div class="study-buttons"><button class="btn outline" data-open-proof="${esc(rid)}">ראיה, דחיות ופלפול</button><button class="mini-btn" data-bookmark-proof="${esc(rid)}">שמירת ראיה</button>${reportLink('resource',rid)}${me&&(me.role==='admin'||r?.creatorId===me.id)?`<button class="mini-btn" data-edit-proof="${esc(rid)}">עריכה</button>`:''}</div></article>`;
 }
 function evidenceIndex(){if(!topic.evidence?.length)return '';const cats=[...new Set(topic.evidence.map(e=>e.category))];return `<section class="section paper evidence-index"><div class="kicker">מפתח הראיות · לב בית המדרש</div><div class="sectiontitle"><h2>סוגיות, פוסקים ומנהגי ישראל</h2><span class="tag green">${topic.evidence.length} כרטיסי בירור</span></div><p>כל כרטיס מביא את המקור הנידון, מה שמבקשים להוכיח ממנו, ומה יש להשיב או לבדוק. לחצו לפתיחת המקורות והענפים. יש לאמת את הייחוסים במקורות הראשוניים.</p><div class="evcategories">${cats.map(c=>{const es=topic.evidence.filter(e=>e.category===c);return `<details class="evgroup"><summary><span>${esc(c)}</span><span class="tag">${es.length}</span></summary>${es.map(e=>evidenceCard(e,true)).join('')}</details>`}).join('')}</div></section>`}
 function branchForum(b){
@@ -105,10 +105,10 @@ function overview(){
 }
 function box(title,arr,empty){return `<div class="listbox"><h3>${esc(title)}</h3>${arr?.length?`<ul>${arr.map(x=>`<li>${esc(x)}</li>`).join('')}</ul>`:`<p class="muted">${esc(empty)}</p>`}</div>`}
 function posts(){return [...(branch?.posts||[]).map(p=>({...p,legacy:true})),...live.positions]}
-function post(p,replies=[]){return `<article data-content-id="${esc(p.id)}" data-author-message="${esc(p.userId)}" class="post ${p.userId===me?.id?'mine':''} ${p.hidden?'hiddenpost':''}"><div class="posthead"><div class="author"><span class="avatar">${esc(name(p).slice(0,2))}</span><div><strong>${authorButton(p.userId,name(p),p.legacy)}</strong><small>${p.legacy?'חומר הדגמה מקורי':p.userId===me?.id?'העמדה שלי':'משתתף'} · ${esc(fmt(p.updatedAt))}</small></div></div><span class="tag">${p.hidden?'מוסתר':esc(status[p.status]||'פתוח')}</span></div><h4>תמצית הטענה</h4><p data-quote-body>${esc(p.thesis)}</p>${p.evidence?`<h4>ראיות</h4><p data-quote-body>${esc(p.evidence)}</p>`:''}${p.rebuttal?`<h4>מענה לקושיות</h4><p data-quote-body>${esc(p.rebuttal)}</p>`:''}${p.sources?.length?`<h4>מראי מקומות</h4><ul>${p.sources.map(s=>`<li>${src(s)}</li>`).join('')}</ul>`:''}<div class="postactions">${!p.legacy&&!p.hidden?privateLink(p.userId):''}<button class="mini-btn" data-history="${esc(p.id)}">גרסאות קודמות</button>${!p.legacy?`<button class="mini-btn" data-study-history="position" data-study-id="${esc(p.id)}">יומן עריכות</button>`:''}${me?.role==='admin'&&!p.legacy?`<button class="mini-btn" data-study-edit="position" data-study-id="${esc(p.id)}">עריכת מנהל</button>`:''}<button class="mini-btn" data-reply="${esc(p.id)}">השב / צטט קטע</button>${p.userId===me?.id&&!p.hidden?'<button class="mini-btn" data-edit>עריכה</button>':''}${me?.role==='admin'&&!p.legacy?`<button class="mini-btn" data-mod="position:${p.id}:${p.hidden?0:1}">${p.hidden?'השבה':'הסתרה'}</button>`:''}</div>${replySections(replies)}</article>`}
+function post(p,replies=[]){return `<article data-content-id="${esc(p.id)}" data-author-message="${esc(p.userId)}" class="post ${p.userId===me?.id?'mine':''} ${p.hidden?'hiddenpost':''}"><div class="posthead"><div class="author"><span class="avatar">${esc(name(p).slice(0,2))}</span><div><strong>${authorButton(p.userId,name(p),p.legacy)}</strong><small>${p.legacy?'חומר הדגמה מקורי':p.userId===me?.id?'העמדה שלי':'משתתף'} · ${esc(fmt(p.updatedAt))}</small></div></div><span class="tag">${p.hidden?'מוסתר':esc(status[p.status]||'פתוח')}</span></div><h4>תמצית הטענה</h4><p data-quote-body>${esc(p.thesis)}</p>${p.evidence?`<h4>ראיות</h4><p data-quote-body>${esc(p.evidence)}</p>`:''}${p.rebuttal?`<h4>מענה לקושיות</h4><p data-quote-body>${esc(p.rebuttal)}</p>`:''}${p.sources?.length?`<h4>מראי מקומות</h4><ul>${p.sources.map(s=>`<li>${src(s)}</li>`).join('')}</ul>`:''}<div class="postactions">${!p.legacy&&!p.hidden?privateLink(p.userId)+reportLink('position',p.id):''}<button class="mini-btn" data-history="${esc(p.id)}">גרסאות קודמות</button>${!p.legacy?`<button class="mini-btn" data-study-history="position" data-study-id="${esc(p.id)}">יומן עריכות</button>`:''}${me?.role==='admin'&&!p.legacy?`<button class="mini-btn" data-study-edit="position" data-study-id="${esc(p.id)}">עריכת מנהל</button>`:''}<button class="mini-btn" data-reply="${esc(p.id)}">השב / צטט קטע</button>${p.userId===me?.id&&!p.hidden?'<button class="mini-btn" data-edit>עריכה</button>':''}${me?.role==='admin'&&!p.legacy?`<button class="mini-btn" data-mod="position:${p.id}:${p.hidden?0:1}">${p.hidden?'השבה':'הסתרה'}</button>`:''}</div>${replySections(replies)}</article>`}
 function comment(c){
  const p=posts().find(x=>x.id===c.targetId),parent=live.comments.find(x=>x.id===c.replyTo);
- return `<article data-content-id="${esc(c.id)}" class="comment"><span class="avatar">${esc(name(c).slice(0,2))}</span><div><b>${authorButton(c.userId,name(c),c.legacy)}</b> <small>${c.legacy?'דוגמה מקורית · ':''}${esc(fmt(c.createdAt))}${c.hidden?' · מוסתר':''}</small>${parent?`<div class="muted">השבה לתגובת ${esc(name(parent))}</div>`:p?`<div class="muted">תגובה לעמדת ${esc(name(p))}</div>`:c.replyTo?'<div class="muted">השבה לתגובה קודמת</div>':''}${c.quotation?`<blockquote class="source-quote study-text">${esc(c.quotation)}</blockquote>`:''}<p class="study-text" data-quote-body>${esc(c.text)}</p><div class="study-buttons">${!c.legacy&&!c.hidden?privateLink(c.userId):''}${!c.legacy&&!c.hidden?`<button class="mini-btn" data-reply-comment="${esc(c.id)}">השב / צטט קטע</button>`:''}${!c.legacy?`<button class="mini-btn" data-study-history="comment" data-study-id="${esc(c.id)}">היסטוריה</button>`:''}${!c.legacy&&(me?.role==='admin'||me?.id===c.userId)?`<button class="mini-btn" data-study-edit="comment" data-study-id="${esc(c.id)}">עריכה</button>`:''}${me?.role==='admin'&&!c.legacy?`<button class="mini-btn" data-mod="comment:${c.id}:${c.hidden?0:1}">${c.hidden?'השבה':'הסתרה'}</button>`:''}</div></div></article>`;
+ return `<article data-content-id="${esc(c.id)}" class="comment"><span class="avatar">${esc(name(c).slice(0,2))}</span><div><b>${authorButton(c.userId,name(c),c.legacy)}</b> <small>${c.legacy?'דוגמה מקורית · ':''}${esc(fmt(c.createdAt))}${c.hidden?' · מוסתר':''}</small>${parent?`<div class="muted">השבה לתגובת ${esc(name(parent))}</div>`:p?`<div class="muted">תגובה לעמדת ${esc(name(p))}</div>`:c.replyTo?'<div class="muted">השבה לתגובה קודמת</div>':''}${c.quotation?`<blockquote class="source-quote study-text">${esc(c.quotation)}</blockquote>`:''}<p class="study-text" data-quote-body>${esc(c.text)}</p><div class="study-buttons">${!c.legacy&&!c.hidden?privateLink(c.userId)+reportLink('comment',c.id):''}${!c.legacy&&!c.hidden?`<button class="mini-btn" data-reply-comment="${esc(c.id)}">השב / צטט קטע</button>`:''}${!c.legacy?`<button class="mini-btn" data-study-history="comment" data-study-id="${esc(c.id)}">היסטוריה</button>`:''}${!c.legacy&&(me?.role==='admin'||me?.id===c.userId)?`<button class="mini-btn" data-study-edit="comment" data-study-id="${esc(c.id)}">עריכה</button>`:''}${me?.role==='admin'&&!c.legacy?`<button class="mini-btn" data-mod="comment:${c.id}:${c.hidden?0:1}">${c.hidden?'השבה':'הסתרה'}</button>`:''}</div></div></article>`;
 }
 function main(){flushWritingDrafts();if(!branch){overview();studyTools();return}const b={...branch,...(live.editorial||{})},ps=posts(),mine=live.mine||live.positions.find(p=>p.userId===me?.id),cs=[...(branch.comments||[]).map(c=>({...c,legacy:true})),...live.comments],ix=flat(topic).findIndex(x=>x.b.id===b.id),prev=flat(topic)[ix-1]?.b,next=flat(topic)[ix+1]?.b;
 const grouped=new Map();
@@ -122,7 +122,7 @@ $$('[data-reply]').forEach(x=>x.onclick=()=>{const p=ps.find(y=>y.id===x.dataset
 $$('[data-reply-comment]').forEach(x=>x.onclick=()=>{const p=live.comments.find(y=>y.id===x.dataset.replyComment);if(!p)return;target=p.targetId||null;replyComment=p.id;replyQuote=selectedProofQuote(x.closest('.comment'),'[data-quote-body]');showReply()});
 $('#cancelReply').onclick=()=>{target=null;replyComment=null;replyQuote='';showReply()};
 $$('[data-mod]').forEach(x=>x.onclick=()=>moderate(x.dataset.mod));$('#commentForm').elements.text.oninput=x=>draft=x.target.value;wire('#commentForm',async f=>{if(!gate())return;const bid=branch.id;await api('comment','POST',{branchId:bid,text:val(f,'text'),targetId:target,replyTo:replyComment,quotation:replyQuote});if(branch?.id===bid){draft='';target=null;replyComment=null;replyQuote='';await refresh()}toast('המענה נוסף לדברי המשתתף בענף.')});studyTools();if(!branchLoaded){$('#write').disabled=true;$$('[data-side]').forEach(b=>b.disabled=true);$('#commentForm [type=submit]').disabled=true;if($('#editSummary'))$('#editSummary').disabled=true;}}
-async function refresh(show=false){if(preview){if(show)toast('תצוגה מקומית בלבד.');return}if(!online||!branch)return;const id=branch.id,s=++seq;try{const f=branchFocus;const r=await api('branch?id='+encodeURIComponent(id)+'&offset='+branchPage+'&commentOffset='+branchComments+(branchAuthor?'&authorId='+encodeURIComponent(branchAuthor):'')+(f?.type==='comment'?'&commentId='+encodeURIComponent(f.id):''));if(s!==seq||branch?.id!==id)return;live=r;branchComments=r.commentOffset||0;branchFocus=null;branchLoaded=true;main();rail();if(f)focusContent(f.id);if(show)toast('הדיון עודכן.')}catch(e){if(s===seq)toast(e.message)}}
+async function refresh(show=false){if(preview){if(show)toast('תצוגה מקומית בלבד.');return}if(!online||!branch)return;const id=branch.id,s=++seq;try{const f=branchFocus;const r=await api('branch?id='+encodeURIComponent(id)+'&offset='+branchPage+'&commentOffset='+branchComments+(branchAuthor?'&authorId='+encodeURIComponent(branchAuthor):'')+(f?.type==='comment'?'&commentId='+encodeURIComponent(f.id):''));if(s!==seq||branch?.id!==id)return;live=r;branchComments=r.commentOffset||0;branchFocus=null;branchLoaded=true;main();rail();if(f)focusContent(f.id);loadProgress(id);if(show)toast('הדיון עודכן.')}catch(e){if(s===seq)toast(e.message)}}
 async function refreshMe(){if(preview)return;try{const r=await api('me');me=r.me;ownerReady=r.ownerReady;online=true;notice('')}catch(e){online=false;notice('השרת אינו זמין או טרם הוגדר. הקריאה פתוחה; הרשמה ופרסום אינם פעילים.')}label()}
 function auth(mode='login'){
  if(preview){gate();return}if(!online){toast('שרת הרישום אינו זמין.');return}
@@ -176,13 +176,14 @@ function openAdminPage(push=true){
 }
 function renderAdminPage(){
  $('#topics').innerHTML='';$('#sidebar').innerHTML='';$('#rail').innerHTML='';
- $('#main').innerHTML='<section class="paper admin-page"><div class="study-buttons"><button class="btn outline" id="adminHome">חזרה לבית המדרש</button></div><div class="kicker">שער הגבאים</div><h1>ניהול בית המדרש</h1><div id="adminPanel"></div></section>';
+ $('#main').innerHTML='<section class="paper admin-page"><div class="study-buttons"><button class="btn outline" id="adminHome">חזרה לבית המדרש</button><button class="btn" id="adminReports" hidden>פניות לעיון הגבאים</button></div><div class="kicker">שער הגבאים</div><h1>ניהול בית המדרש</h1><div id="adminPanel"></div></section>';
  $('#adminHome').onclick=()=>showHome();
  const panel=$('#adminPanel');
  if(!online){panel.innerHTML='<p class="pending">אין חיבור לשרת. רעננו את הדף כדי לנסות שוב.</p>';return}
  if(!me){panel.innerHTML='<p>הכניסה לשער הגבאים מיועדת למנהלי בית המדרש בלבד.</p><button class="btn" id="adminLogin">כניסה לחשבון המנהל</button>';$('#adminLogin').onclick=()=>auth('login');return}
  if(!canAdmin()){panel.innerHTML='<p>החשבון הנוכחי אינו חשבון מנהל. אין הרשאה לצפות בבקשות הרשמה.</p><button class="btn outline" id="adminAccount">החשבון שלי</button>';$('#adminAccount').onclick=account;return}
  if(!me.emailVerified){panel.innerHTML='<p class="pending">כדי לנהל את בית המדרש יש לאמת תחילה את כתובת המייל של חשבון המנהל.</p><button class="btn" id="adminVerify">אימות המייל שלי</button>';$('#adminVerify').onclick=account;return}
+ $('#adminReports').hidden=false;$('#adminReports').onclick=()=>adminReports();
  admin();
 }
 async function admin(filter='pending',offset=0){
@@ -391,7 +392,7 @@ async function openProof(rid,offset=0,focus=null){
 }
 function proofReplyCard(p,rows){
  const parent=rows.find(x=>x.id===p.parentId);
- return `<article data-content-id="${esc(p.id)}" class="proof-note ${p.hidden?'hiddenpost':''}" style="--depth:${Math.min(4,p.depth||0)}"><div class="proof-heading"><strong>${esc(proofKinds[p.kind]||p.kind)}</strong><span>${authorButton(p.userId,p.name)} · ${esc(fmt(p.updatedAt))}${p.hidden?' · מוסתר':''}</span></div>${p.parentId?`<small class="muted">בתגובה ל${parent?'דברי '+esc(parent.name):'תגובה קודמת'}</small>`:''}${p.quotation?`<blockquote class="source-quote study-text">${esc(p.quotation)}</blockquote>`:''}<p class="study-text" data-quote-body>${esc(p.body)}</p><div class="study-buttons">${!p.hidden?privateLink(p.userId):''}${!p.hidden&&p.depth<8?`<button class="mini-btn" data-proof-reply="${esc(p.id)}">השב / צטט קטע</button>`:''}<button class="mini-btn" data-proof-hist="${esc(p.id)}">היסטוריה</button>${me&&(me.role==='admin'||p.userId===me.id)?`<button class="mini-btn" data-proof-edit="${esc(p.id)}">עריכה</button>`:''}${me?.role==='admin'?`<button class="mini-btn" data-proof-hide="${esc(p.id)}">${p.hidden?'השבה':'הסרה'}</button>`:''}</div></article>`;
+ return `<article data-content-id="${esc(p.id)}" class="proof-note ${p.hidden?'hiddenpost':''}" style="--depth:${Math.min(4,p.depth||0)}"><div class="proof-heading"><strong>${esc(proofKinds[p.kind]||p.kind)}</strong><span>${authorButton(p.userId,p.name)} · ${esc(fmt(p.updatedAt))}${p.hidden?' · מוסתר':''}</span></div>${p.parentId?`<small class="muted">בתגובה ל${parent?'דברי '+esc(parent.name):'תגובה קודמת'}</small>`:''}${p.quotation?`<blockquote class="source-quote study-text">${esc(p.quotation)}</blockquote>`:''}<p class="study-text" data-quote-body>${esc(p.body)}</p><div class="study-buttons">${!p.hidden?privateLink(p.userId)+reportLink('proof',p.id):''}${!p.hidden&&p.depth<8?`<button class="mini-btn" data-proof-reply="${esc(p.id)}">השב / צטט קטע</button>`:''}<button class="mini-btn" data-proof-hist="${esc(p.id)}">היסטוריה</button>${me&&(me.role==='admin'||p.userId===me.id)?`<button class="mini-btn" data-proof-edit="${esc(p.id)}">עריכה</button>`:''}${me?.role==='admin'?`<button class="mini-btn" data-proof-hide="${esc(p.id)}">${p.hidden?'השבה':'הסרה'}</button>`:''}</div></article>`;
 }
 function selectedProofQuote(container,selector){
  const selection=window.getSelection(),value=selection?.toString().trim();
@@ -503,7 +504,7 @@ function renderHome(){
  if($('#studyInbox')){$('#studyInbox').onclick=studyInbox;updateStudyBadge()}
 }
 function chapterCard(c,i){
- return `<article class="study-chapter-row"><div class="chapter-order">${i+1}</div><button class="chapter-open" data-open-node="${esc(c.id)}"><strong>${esc(c.title)}</strong><small>${c.branches.length} ענפים${c.intro?' · '+esc(c.intro.slice(0,150)):''}</small></button>${canEditNode(c.id)?`<button class="mini-btn inline-edit" data-node-edit="${esc(c.id)}">עריכה</button>`:''}<span class="muted" aria-hidden="true">←</span></article>`;
+ return `<article class="study-chapter-row"><div class="chapter-order">${i+1}</div><button class="chapter-open" data-open-node="${esc(c.id)}"><strong>${esc(c.title)}</strong><small>${c.branches.length} ענפים · <span data-chapter-progress="${esc(c.id)}"></span>${c.intro?' · '+esc(c.intro.slice(0,150)):''}</small></button>${canEditNode(c.id)?`<button class="mini-btn inline-edit" data-node-edit="${esc(c.id)}">עריכה</button>`:''}<span class="muted" aria-hidden="true">←</span></article>`;
 }
 function canEditNode(nid){
  const n=studyNodes.find(n=>n.id===nid),t=studyNodes.find(x=>x.id===n?.topicId);
@@ -569,7 +570,7 @@ function studyTools(){
  const hero=$('#main .heroactions');if(!hero)return;
  const panel=document.createElement('div');panel.className='study-tools';
  const current=branch||chapter||topic;
- panel.innerHTML=`<div class="study-buttons">${studyButton('studyCompare','שיטות המשתתפים')}${studyButton('studySummaryLink','תמציות השיטות')}${studyButton('studyWatch','מעקב')}${me?studyButton('studyInbox','התראות'):''}</div><details class="study-fold"><summary>כלי עיון נוספים</summary><div class="study-buttons">${studyButton('studyEvidence','מפתח ראיות ופוסקים')}${studyButton('studyVerdicts','מצב הבירור')}${studyButton('studyChanges','יומן שינויים')}${studyButton('studyPrint','הדפסת קונטרס')}${studyButton('studyBookmark','סימניה')}${studyButton('studyAddChapter','＋ פרק')}${studyButton('studyAddBranch','＋ ענף')}${studyButton('studyAddEvidence','＋ ראיה')}${canEditNode(current.id)?studyButton('studyInlineEdit','עריכת הפריט'):''}${me?.role==='admin'?studyButton('studyManage','ניהול מלא'):''}</div></details>`;
+ panel.innerHTML=`<div class="study-buttons">${studyButton('studyCompare','שיטות המשתתפים')}${studyButton('studySummaryLink','תמציות השיטות')}${studyButton('studyWatch','מעקב')}${me?studyButton('studyInbox','התראות'):''}</div><details class="study-fold"><summary>כלי עיון נוספים</summary><div class="study-buttons">${studyButton('studyEvidence','מפתח ראיות ופוסקים')}${studyButton('studyVerdicts','מצב הבירור')}${studyButton('studyChanges','יומן שינויים')}${studyButton('studyPrint','הדפסת קונטרס')}${studyButton('studyBookmark','סימניה')}${reportLink('node',current.id)}${studyButton('studyAddChapter','＋ פרק')}${studyButton('studyAddBranch','＋ ענף')}${studyButton('studyAddEvidence','＋ ראיה')}${canEditNode(current.id)?studyButton('studyInlineEdit','עריכת הפריט'):''}${me?.role==='admin'?studyButton('studyManage','ניהול מלא'):''}</div></details>`;
  hero.after(panel);
  $('#studyCompare').onclick=studyCompare;$('#studySummaryLink').onclick=()=>{if(!branch&&!chapter&&$('#studySummarySection'))$('#studySummarySection').scrollIntoView({behavior:'smooth',block:'start'});else studySummaries()};
  $('#studyChanges').onclick=()=>studyActivity(chapter&&!branch?chapter.id:null);
@@ -604,7 +605,7 @@ function wireStudyRefs(root=document){
  });
 }
 function studySummaryCard(s){
- return `<article data-content-id="${esc(s.id)}" class="post ${s.hidden?'hiddenpost':''}"><div class="posthead"><div><strong>${authorButton(s.userId,s.name)}</strong><div class="muted">${esc(fmt(s.updatedAt))}${s.hidden?' · הוסר מהציבור':''}</div></div></div><p class="study-text">${esc(s.body)}</p>${s.refs.length?`<div class="study-buttons"><b>עיין:</b>${studyRefs(s.refs)}</div>`:''}<div class="postactions">${!s.hidden?privateLink(s.userId):''}<button class="mini-btn" data-sumhist="${esc(s.id)}">היסטוריה</button>${s.userId===me?.id&&!s.hidden?`<button class="mini-btn" data-sumown="${esc(s.id)}">עריכה</button>`:''}${me?.role==='admin'?`<button class="mini-btn" data-sumadmin="${esc(s.id)}">עריכת מנהל</button><button class="mini-btn" data-sumhide="${esc(s.id)}">${s.hidden?'השבה לפרסום':'הסרה'}</button>`:''}</div></article>`;
+ return `<article data-content-id="${esc(s.id)}" class="post ${s.hidden?'hiddenpost':''}"><div class="posthead"><div><strong>${authorButton(s.userId,s.name)}</strong><div class="muted">${esc(fmt(s.updatedAt))}${s.hidden?' · הוסר מהציבור':''}</div></div></div><p class="study-text">${esc(s.body)}</p>${s.refs.length?`<div class="study-buttons"><b>עיין:</b>${studyRefs(s.refs)}</div>`:''}<div class="postactions">${!s.hidden?privateLink(s.userId)+reportLink('summary',s.id):''}<button class="mini-btn" data-sumhist="${esc(s.id)}">היסטוריה</button>${s.userId===me?.id&&!s.hidden?`<button class="mini-btn" data-sumown="${esc(s.id)}">עריכה</button>`:''}${me?.role==='admin'?`<button class="mini-btn" data-sumadmin="${esc(s.id)}">עריכת מנהל</button><button class="mini-btn" data-sumhide="${esc(s.id)}">${s.hidden?'השבה לפרסום':'הסרה'}</button>`:''}</div></article>`;
 }
 function wireStudySummaryCards(root,summaries,reload){
  wireStudyRefs(root);
@@ -900,6 +901,43 @@ async function authorProfile(uid){
   selectEl.onchange=load;await load();
  }catch(e){if(serial===profileSerial)toast(e.message)}
 }
+function paintProgress(){
+ if(progressTopic!==topic?.id)return;
+ $$('[data-branch-progress]').forEach(el=>{const p=progressMap.get(el.dataset.branchProgress);if(p)el.textContent=[p.writers?p.writers+' כותבים':'',p.evidence?p.evidence+' ראיות':'',p.unread?'נתחדש':p.visited?'נקרא':''].filter(Boolean).join(' · ')});
+ $$('[data-chapter-progress]').forEach(el=>{const ps=[...progressMap.values()].filter(x=>x.chapterId===el.dataset.chapterProgress),unread=ps.filter(x=>x.unread).length,written=ps.filter(x=>x.writers>0).length;el.textContent=[written?written+' ענפים עם דברי לומדים':'',unread?unread+' ענפים שנתחדש בהם דבר':''].filter(Boolean).join(' · ')});
+}
+async function loadProgress(visited=null){
+ if(!online||preview||atAdmin||atHome||!topic)return;
+ const tid=topic.id,req=++progressRequest,uid=me?.id;
+ try{
+  const r=await api('study/progress?topicId='+encodeURIComponent(tid));
+  if(req!==progressRequest||topic.id!==tid||atHome||atAdmin)return;
+  progressMap=new Map(r.branches.map(p=>[p.id,p]));progressTopic=tid;paintProgress();
+  if(visited&&branch?.id===visited&&uid&&uid===me?.id){
+   const p=progressMap.get(visited);
+   if(p){await api('study/visit','POST',{branchId:visited,cursor:p.cursor});if(req===progressRequest&&topic.id===tid){p.seen=p.cursor;p.visited=true;p.unread=false;paintProgress()}}
+  }
+ }catch{}
+}
+function reportLink(type,id){
+ return me?.status==='approved'&&me.emailVerified&&id?`<button type="button" class="mini-btn report-link" data-report-type="${esc(type)}" data-report-id="${esc(id)}">הפניה לגבאי</button>`:'';
+}
+function reportContent(type,id){
+ if(!gate())return;
+ modal('הפניה לעיון הגבאי',`<p>הפנייה תוצג לגבאים בלבד. אין היא מוחקת או משנה את דברי הכותב. נא לציין מה טעון תיקון או מה אינו מתאים לכללי בית המדרש.</p><form id="reportForm" class="formgrid">${area('סיבת הפנייה','reason','','required maxlength="2000" rows="5"')}${end('שליחה לגבאים')}</form>`);
+ wire('#reportForm',async f=>{await api('study/report','POST',{type,id,reason:val(f,'reason')});close();toast('הפנייה התקבלה ותוצג לגבאים בלבד.')});
+}
+async function adminReports(status='open',offset=0){
+ if(!canAdmin()||!me.emailVerified)return;
+ try{
+  const r=await api('study/reports?status='+status+'&offset='+offset);
+  modal('פניות לעיון הגבאים',`<label class="field">הצגה<select id="reportFilter">${options({open:'ממתינות לטיפול',closed:'טופלו',all:'כל הפניות'},status)}</select></label><p class="muted">זהות הפונה והנימוקים גלויים לגבאים בלבד.</p>${r.reports.map(x=>`<article class="adminitem"><b>${esc(x.title)}</b> · ${esc(x.reporter)}<small> · ${esc(fmt(x.created_at))} · ${x.status==='open'?'ממתינה':'טופלה'}</small><p class="study-text">${esc(x.reason)}</p>${x.review_note?`<p class="muted">הערת גבאי: ${esc(x.review_note)}</p>`:''}<div class="study-buttons"><button class="mini-btn" data-report-open="${esc(x.id)}">פתיחת הפריט</button><button class="btn outline small" data-report-review="${esc(x.id)}">${x.status==='open'?'סימון כטופלה':'פתיחה מחדש'}</button></div></article>`).join('')||'<p class="empty">אין פניות במצב זה.</p>'}<div class="study-buttons">${offset?studyButton('reportPrev','קודמות'):''}${r.more?studyButton('reportNext','נוספות'):''}</div>`);
+  $('#reportFilter').onchange=e=>adminReports(e.target.value);
+  if($('#reportPrev'))$('#reportPrev').onclick=()=>adminReports(status,Math.max(0,offset-100));if($('#reportNext'))$('#reportNext').onclick=()=>adminReports(status,offset+100);
+  $$('[data-report-open]').forEach(b=>b.onclick=()=>{const x=r.reports.find(y=>y.id===b.dataset.reportOpen);if(!x)return;close();select(x.topic_id,x.node_id===x.topic_id?null:x.node_id);if(x.entity_type==='resource')openProof(x.entity_id);else if(x.entity_type!=='node')studyHistory(x.entity_type,x.entity_id)});
+  $$('[data-report-review]').forEach(b=>b.onclick=()=>{const x=r.reports.find(y=>y.id===b.dataset.reportReview);modal('טיפול בפנייה',`<form id="reviewReportForm" class="formgrid">${area('הערת הגבאי (רשות)','note',x.review_note||'','maxlength="2000"')}${end(x.status==='open'?'סימון כטופלה':'פתיחה מחדש')}</form>`);wire('#reviewReportForm',async f=>{await api('study/report-review','PUT',{id:x.id,status:x.status==='open'?'closed':'open',note:val(f,'note'),expectedUpdatedAt:x.updated_at});adminReports(status,offset)})});
+ }catch(e){toast(e.message)}
+}
 function privateLink(uid){
  return me?.status==='approved'&&me.emailVerified&&uid&&uid!==me.id?`<button type="button" class="mini-btn" data-private-user="${esc(uid)}">הודעה פרטית</button>`:'';
 }
@@ -957,7 +995,7 @@ async function privateThread(peerId,before=null){
 }
 $('#adminAccessButton').onclick=()=>openAdminPage();
 $('#privateMessages').onclick=()=>privateInbox();
-document.addEventListener('click',e=>{const a=e.target.closest('[data-author-id]');if(a){e.preventDefault();authorProfile(a.dataset.authorId);return}const b=e.target.closest('[data-private-user]');if(b){e.preventDefault();privateThread(b.dataset.privateUser)}});
+document.addEventListener('click',e=>{const report=e.target.closest('[data-report-id]');if(report){e.preventDefault();reportContent(report.dataset.reportType,report.dataset.reportId);return}const a=e.target.closest('[data-author-id]');if(a){e.preventDefault();authorProfile(a.dataset.authorId);return}const b=e.target.closest('[data-private-user]');if(b){e.preventDefault();privateThread(b.dataset.privateUser)}});
 $('#modal').addEventListener('close',()=>{privateGeneration++;profileSerial++;flushWritingDrafts()});
 window.addEventListener('beforeunload',e=>{if([...activeDrafts].some(x=>x.dirty())){e.preventDefault();e.returnValue=''}});
 notice('טוען את בית המדרש…');label();
