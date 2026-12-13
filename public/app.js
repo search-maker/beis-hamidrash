@@ -122,7 +122,7 @@ $$('[data-reply]').forEach(x=>x.onclick=()=>{const p=ps.find(y=>y.id===x.dataset
 $$('[data-reply-comment]').forEach(x=>x.onclick=()=>{const p=live.comments.find(y=>y.id===x.dataset.replyComment);if(!p)return;target=p.targetId||null;replyComment=p.id;replyQuote=selectedProofQuote(x.closest('.comment'),'[data-quote-body]');showReply()});
 $('#cancelReply').onclick=()=>{target=null;replyComment=null;replyQuote='';showReply()};
 $$('[data-mod]').forEach(x=>x.onclick=()=>moderate(x.dataset.mod));$('#commentForm').elements.text.oninput=x=>draft=x.target.value;wire('#commentForm',async f=>{if(!gate())return;const bid=branch.id;await api('comment','POST',{branchId:bid,text:val(f,'text'),targetId:target,replyTo:replyComment,quotation:replyQuote});if(branch?.id===bid){draft='';target=null;replyComment=null;replyQuote='';await refresh()}toast('המענה נוסף לדברי המשתתף בענף.')});studyTools();if(!branchLoaded){$('#write').disabled=true;$$('[data-side]').forEach(b=>b.disabled=true);$('#commentForm [type=submit]').disabled=true;if($('#editSummary'))$('#editSummary').disabled=true;}}
-async function refresh(show=false){if(preview){if(show)toast('תצוגה מקומית בלבד.');return}if(!online||!branch)return;const id=branch.id,s=++seq;try{const f=branchFocus;const r=await api('branch?id='+encodeURIComponent(id)+'&offset='+branchPage+'&commentOffset='+branchComments+(branchAuthor?'&authorId='+encodeURIComponent(branchAuthor):'')+(f?.type==='comment'?'&commentId='+encodeURIComponent(f.id):''));if(s!==seq||branch?.id!==id)return;live=r;branchComments=r.commentOffset||0;branchFocus=null;branchLoaded=true;main();rail();if(f)focusContent(f.id);loadProgress(id);if(show)toast('הדיון עודכן.')}catch(e){if(s===seq)toast(e.message)}}
+async function refresh(show=false){if(preview){if(show)toast('תצוגה מקומית בלבד.');return}if(!online||!branch)return;const id=branch.id,s=++seq;try{const f=branchFocus;const r=await api('branch?id='+encodeURIComponent(id)+'&offset='+branchPage+'&commentOffset='+branchComments+(branchAuthor?'&authorId='+encodeURIComponent(branchAuthor):'')+(f?.type==='comment'?'&commentId='+encodeURIComponent(f.id):''));if(s!==seq||branch?.id!==id)return;live=r;branchComments=r.commentOffset||0;branchFocus=null;branchLoaded=true;main();rail();if(f)focusContent(f.id);loadProgress(id,r.readCursor);if(show)toast('הדיון עודכן.')}catch(e){if(s===seq)toast(e.message)}}
 async function refreshMe(){if(preview)return;try{const r=await api('me');me=r.me;ownerReady=r.ownerReady;online=true;notice('')}catch(e){online=false;notice('השרת אינו זמין או טרם הוגדר. הקריאה פתוחה; הרשמה ופרסום אינם פעילים.')}label()}
 function auth(mode='login'){
  if(preview){gate();return}if(!online){toast('שרת הרישום אינו זמין.');return}
@@ -711,15 +711,33 @@ async function studyActivity(nodeId=null,before=null){
   $('#nodeStudyHistory').onclick=()=>studyHistory('node',scope);
  }catch(e){toast(e.message)}
 }
-function studySnapshot(s){
- if(!s)return '<p class="muted">לא הייתה גרסה קודמת.</p>';
- const labels={thesis:'תמצית',evidence:'ראיות',rebuttal:'מענה',sources:'מקורות',side:'צד',status:'מצב',hidden:'הוסר',text:'תוכן התגובה',body:'תמצית',refs:'הפניות',summary:'תקציר',agreements:'מוסכם',questions:'שאלות',updated_at:'עדכון',parent_id:'פרק',rank:'סדר',archived:'הוסר',payload:'תוכן המבנה'};
- return Object.entries(s).map(([k,v])=>`<div><b>${esc(labels[k]||k)}</b><p class="study-text">${esc(typeof v==='object'?JSON.stringify(v,null,2):String(v??''))}</p></div>`).join('');
+function historyFields(s){
+ const out=new Map(),labels={title:'כותרת',shortTitle:'כותרת קצרה',subtitle:'כותרת משנה',intro:'פתיחה',summary:'תקציר',claim:'צד הראיה',reply:'דחייה',quotation:'לשון מצוטטת',source:'מראה מקום',scholar:'שם המחבר',category:'מדור',state:'אימות המקור',thesis:'תמצית',evidence:'ראיות',rebuttal:'מענה',sources:'מקורות',side:'צד',status:'מצב',hidden:'הוסר',text:'תוכן',body:'דברים',refs:'הפניות',agreements:'נקודות לסיכום',questions:'שאלות',parent_id:'פרק',rank:'סדר',archived:'הוסר',payload:'תוכן המבנה',arguments:'טענות',references:'מראי מקומות',related:'ענפים מקבילים',editorNote:'הערת העורך',sides:'צדדי המחלוקת',kind:'סוג',label:'כותרת הטענה',url:'קישור',branches:'ענפים',pro:'צד א׳',con:'צד ב׳',other:'צד נוסף',secondary:'נספח'};
+ function walk(v,path=[],keys=[]){
+  if(v&&typeof v==='object'&&!Array.isArray(v)){for(const [k,x] of Object.entries(v))if(!['updated_at','id','evidenceIds','key'].includes(k))walk(x,k==='payload'?path:[...path,labels[k]||k],[...keys,k]);return}
+  if(Array.isArray(v)){if(v.some(x=>x&&typeof x==='object')){v.forEach((x,i)=>walk(x,[...path,String(i+1)],[...keys,String(i)]));return}v=v.map(x=>data.topics.flatMap(t=>t.chapters.flatMap(c=>[c,...c.branches])).find(n=>n.id===x)?.title||x).join('\n')}
+  if(typeof v==='boolean'||['hidden','archived','secondary'].includes(keys.at(-1)))v=v?'כן':'לא';
+  out.set(keys.join('.'),{label:path.join(' / '),value:String(v??'')});
+ }
+ if(s)walk(s);return out;
+}
+function historyDiff(before,after){
+ const a=historyFields(before),b=historyFields(after);
+ const keys=[...new Set([...a.keys(),...b.keys()])],changed=keys.filter(k=>a.get(k)?.value!==b.get(k)?.value);
+ if(!changed.length)return '<p class="muted">לא נמצא שינוי בגוף הדברים.</p>';
+ function highlight(x,y){
+  const aa=x.split(/(\s+)/),bb=y.split(/(\s+)/);let p=0,q=0;
+  while(p<aa.length&&p<bb.length&&aa[p]===bb[p])p++;
+  while(q<aa.length-p&&q<bb.length-p&&aa[aa.length-1-q]===bb[bb.length-1-q])q++;
+  return [esc(aa.slice(0,p).join(''))+'<del>'+esc(aa.slice(p,aa.length-q).join(''))+'</del>'+esc(aa.slice(aa.length-q).join('')),esc(bb.slice(0,p).join(''))+'<ins>'+esc(bb.slice(p,bb.length-q).join(''))+'</ins>'+esc(bb.slice(bb.length-q).join(''))];
+ }
+ return changed.map(k=>{const left=a.get(k),right=b.get(k),[x,y]=highlight(left?.value||'',right?.value||'');return `<div class="history-field"><h4>${esc(left?.label||right?.label)}</h4><div class="twocol"><div><small>לפני</small><p class="study-text">${x||'—'}</p></div><div><small>אחרי</small><p class="study-text">${y||'—'}</p></div></div></div>`}).join('');
 }
 async function studyHistory(type,id,before=null){
  try{
   const r=await api('study/history?type='+encodeURIComponent(type)+'&id='+encodeURIComponent(id)+(before?'&before='+before:''));
-  modal('היסטוריית גרסאות',`<p class="muted">מועד השינוי ושם מבצע העריכה נשמרים. עריכות מנהלים אינן מוצגות כאילו בוצעו בידי המחבר.</p>${r.versions.map(v=>`<details class="history"><summary><strong>${esc(fmt(v.date))} — ${esc(v.actor)} · ${esc(studyEventLabel({type,action:v.action}))}</strong></summary><div class="twocol"><div><h4>לפני השינוי</h4>${studySnapshot(v.before)}</div><div><h4>לאחר השינוי</h4>${studySnapshot(v.after)}</div></div></details>`).join('')||'<p>עדיין אין גרסאות ביומן החדש. גרסאות עמדה ישנות זמינות גם בכפתור הגרסאות המקורי.</p>'}${r.more?studyButton('studyEarlier','גרסאות קודמות יותר'):''}`);
+  modal('היסטוריית גרסאות',`<p class="muted">השינויים מודגשים. שחזור יוצר גרסה חדשה ואינו מוחק את ההיסטוריה, משנה את שם המחבר או משיב תוכן מוסתר לפרסום.</p>${r.versions.map(v=>`<details class="history"><summary><strong>${esc(fmt(v.date))} — ${esc(v.actor)} · ${esc(studyEventLabel({type,action:v.action}))}</strong></summary>${historyDiff(v.before,v.after)}${r.canRestore?`<div class="study-buttons">${v.before?`<button class="mini-btn" data-version="${v.id}" data-which="before">שחזור הנוסח שלפני השינוי</button>`:''}${v.after?`<button class="mini-btn" data-version="${v.id}" data-which="after">שחזור הנוסח שאחרי השינוי</button>`:''}</div>`:''}</details>`).join('')||'<p>עדיין אין גרסאות ביומן החדש.</p>'}${r.more?studyButton('studyEarlier','גרסאות קודמות יותר'):''}`);
+  $$('[data-version]').forEach(b=>b.onclick=async()=>{if(!confirm('להשיב נוסח זה? הנוסח הנוכחי יישמר בהיסטוריה.'))return;try{await api('study/restore-version','PUT',{type,id,versionId:Number(b.dataset.version),which:b.dataset.which,expectedUpdatedAt:r.revision});await loadStudyTree();const tid=topic.id,bid=branch?.id||chapter?.id||null;close();select(tid,bid);toast('הנוסח שוחזר ונשמרה גרסה חדשה.');await studyHistory(type,id)}catch(e){toast(e.message)}});
   if($('#studyEarlier'))$('#studyEarlier').onclick=()=>studyHistory(type,id,r.versions.at(-1).id);
  }catch(e){toast(e.message)}
 }
@@ -903,10 +921,10 @@ async function authorProfile(uid){
 }
 function paintProgress(){
  if(progressTopic!==topic?.id)return;
- $$('[data-branch-progress]').forEach(el=>{const p=progressMap.get(el.dataset.branchProgress);if(p)el.textContent=[p.writers?p.writers+' כותבים':'',p.evidence?p.evidence+' ראיות':'',p.unread?'נתחדש':p.visited?'נקרא':''].filter(Boolean).join(' · ')});
+ $$('[data-branch-progress]').forEach(el=>{const p=progressMap.get(el.dataset.branchProgress);if(p)el.textContent=[p.writers?p.writers+' כותבים':'',p.evidence?p.evidence+' ראיות':'',p.unread?'נתחדש':p.visited?'נפתח':'',p.latest?'עדכון: '+fmt(p.latest):''].filter(Boolean).join(' · ')});
  $$('[data-chapter-progress]').forEach(el=>{const ps=[...progressMap.values()].filter(x=>x.chapterId===el.dataset.chapterProgress),unread=ps.filter(x=>x.unread).length,written=ps.filter(x=>x.writers>0).length;el.textContent=[written?written+' ענפים עם דברי לומדים':'',unread?unread+' ענפים שנתחדש בהם דבר':''].filter(Boolean).join(' · ')});
 }
-async function loadProgress(visited=null){
+async function loadProgress(visited=null,readCursor=0){
  if(!online||preview||atAdmin||atHome||!topic)return;
  const tid=topic.id,req=++progressRequest,uid=me?.id;
  try{
@@ -915,7 +933,7 @@ async function loadProgress(visited=null){
   progressMap=new Map(r.branches.map(p=>[p.id,p]));progressTopic=tid;paintProgress();
   if(visited&&branch?.id===visited&&uid&&uid===me?.id){
    const p=progressMap.get(visited);
-   if(p){await api('study/visit','POST',{branchId:visited,cursor:p.cursor});if(req===progressRequest&&topic.id===tid){p.seen=p.cursor;p.visited=true;p.unread=false;paintProgress()}}
+   if(p){await api('study/visit','POST',{branchId:visited,cursor:Math.min(readCursor,p.cursor)});if(req===progressRequest&&topic.id===tid){p.seen=Math.max(p.seen,Math.min(readCursor,p.cursor));p.visited=true;p.unread=p.cursor>p.seen;paintProgress()}}
   }
  }catch{}
 }

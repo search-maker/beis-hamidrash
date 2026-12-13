@@ -274,6 +274,7 @@ async function api(req, env) {
   }
   if (path === 'branch') {
     const admin=user?.role==='admin'&&user.status==='approved'&&!!user.email_verified_at, bid=await branchId(url.searchParams.get('id'),db,admin);
+    const readCursor=(await db.prepare('SELECT COALESCE(MAX(id),0) AS cursor FROM study_events').first()).cursor;
     const page=Number(url.searchParams.get('offset')||0), focus=url.searchParams.get('authorId')||null, commentId=url.searchParams.get('commentId')||null;
     let commentOffset=Number(url.searchParams.get('commentOffset')||0);
     if(!Number.isSafeInteger(page)||page<0||page>1000000||!Number.isSafeInteger(commentOffset)||commentOffset<0||commentOffset>1000000||[focus,commentId].some(v=>v&&v.length>80))fail(400,'ערך לא תקין.');
@@ -300,7 +301,7 @@ async function api(req, env) {
     const byAuthor=new Map();
     for(const p of ps)byAuthor.set(p.userId,{userId:p.userId,name:p.name,position:p,replies:[]});
     for(const c of cs){if(!byAuthor.has(c.userId))byAuthor.set(c.userId,{userId:c.userId,name:c.name,position:null,replies:[]});byAuthor.get(c.userId).replies.push(c)}
-    return json({positions:ps,comments:cs,messages:[...byAuthor.values()],mine:mine?positionView(mine):null,moreAuthors:authorRows.results.length>30,moreComments:comments.results.length>500,offset:page,commentOffset,authorId:focus,editorial:e?{summary:e.summary,agreements:JSON.parse(e.agreements),questions:JSON.parse(e.questions),status:e.status}:null});
+    return json({positions:ps,comments:cs,messages:[...byAuthor.values()],mine:mine?positionView(mine):null,readCursor,moreAuthors:authorRows.results.length>30,moreComments:comments.results.length>500,offset:page,commentOffset,authorId:focus,editorial:e?{summary:e.summary,agreements:JSON.parse(e.agreements),questions:JSON.parse(e.questions),status:e.status}:null});
   }
   if (path === 'position') {
     requireUser(user,false,true);
