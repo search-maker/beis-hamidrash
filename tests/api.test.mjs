@@ -570,3 +570,59 @@ test('Operator recovery creates the initial owner if absent and refuses identity
  assert.equal((await second.db.prepare('SELECT id FROM users WHERE is_owner=1').first()).id,ro.data.me.id);
  assert.equal((await second.db.prepare('SELECT COUNT(*) AS n FROM owner_recovery_jobs').first()).n,0);
 });
+
+
+test('One main message per branch and author directory show all public contributions only',async t=>{
+ const {mf,db}=await instance();t.after(()=>mf.dispose());
+ const owner=client(mf,'192.0.2.91'),a=client(mf,'192.0.2.92'),b=client(mf,'192.0.2.93'),reader=client(mf,'192.0.2.94');
+ await owner.call('register','POST',registration('one-owner',{adminCode:setupCode}));
+ const ra=await a.call('register','POST',registration('one-author')),rb=await b.call('register','POST',registration('one-reader'));
+ const uid=ra.data.me.id,other=rb.data.me.id,tid=catalog.branches[bid].topicId;
+ for(const x of [uid,other])assert.equal((await owner.call('admin/user','POST',{id:x,status:'approved'})).status,200);
+ assert.equal((await a.call('position','PUT',position({thesis:'עמדה יחידה'}))).status,200);
+ assert.equal((await a.call('position','PUT',position({thesis:'נסיון לפרסם עמדה שניה'}))).status,409);
+ assert.equal((await a.call('comment','POST',{branchId:bid,text:'הערה כללית'})).status,200);
+ assert.equal((await a.call('comment','POST',{branchId:bid,text:'עוד הערה כללית'})).status,409);
+ const p=(await reader.call('branch?id='+bid)).data.positions[0];
+ assert.equal((await b.call('comment','POST',{branchId:bid,targetId:p.id,text:'שאלה לכותב'})).status,200);
+ const c=(await reader.call('branch?id='+bid)).data.comments.find(x=>x.userId===other);
+ assert.equal((await a.call('comment','POST',{branchId:bid,replyTo:c.id,text:'מענה לשאלה'})).status,200);
+ const view=(await reader.call('branch?id='+bid)).data;
+ assert.equal(view.messages.filter(m=>m.userId===uid).length,1);
+ assert.equal(view.messages.find(m=>m.userId===uid).replies.length,2);
+ assert.equal(view.messages.find(m=>m.userId===uid).position.thesis,'עמדה יחידה');
+ assert.equal(view.messages.find(m=>m.userId===other).replies.length,1);
+ assert.equal((await a.call('position','PUT',position({branchId:otherBid,thesis:'עמדה בענף נוסף'}))).status,200);
+ assert.equal((await a.call('study/summary','PUT',{topicId:tid,body:'תמצית שיטתי',refs:[bid]})).status,200);
+ assert.equal((await a.call('private/send','POST',{userId:other,body:'תוכן פרטי של הכותב'})).status,200);
+ assert.equal((await a.call('community/save','PUT',{kind:'draft',key:'secret-author-draft',payload:{form:'position',title:'טיוטה',fields:{body:'תוכן טיוטה של הכותב'}}})).status,200);
+ const profile=await reader.call('community/author?id='+uid);
+ assert.equal(profile.status,200,JSON.stringify(profile.data));assert.equal(profile.data.author.name,'one-author');assert.equal(profile.data.author.canMessage,true);
+ assert(profile.data.topics.some(t=>t.id===tid));
+ assert(!JSON.stringify(profile.data).includes('@example.test'));
+ const d=await reader.call('study/compare?topicId='+tid+'&users='+uid);assert.equal(d.status,200);assert.equal(d.data.positions.length,2);assert.equal(d.data.comments.length,2);assert.equal(d.data.summaries.length,1);
+ assert(!JSON.stringify(d.data).includes('תוכן פרטי של הכותב'));assert(!JSON.stringify(d.data).includes('תוכן טיוטה של הכותב'));
+ assert.equal((await owner.call('admin/moderate','POST',{type:'position',id:p.id,hidden:true})).status,200);
+ const hidden=await reader.call('study/compare?topicId='+tid+'&users='+uid);assert(!hidden.data.positions.some(x=>x.id===p.id));
+});
+
+test('Every application queues a notice to the configured mailbox, even while owner is unverified',async t=>{
+ let defer=true;
+ const {mf,db,mails}=await instance({bindings:{REGISTRATION_NOTIFY_EMAIL:'office@example.test'},failMail:m=>defer&&m.to[0].email==='office@example.test'&&m.subject==='בקשת הרשמה חדשה — בית המדרש'});t.after(()=>mf.dispose());
+ const owner=client(mf,'192.0.2.95',false),applicant=client(mf,'192.0.2.96',false),next=client(mf,'192.0.2.97',false);
+ await owner.call('register','POST',registration('mailbox-owner',{adminCode:setupCode,email:'office@example.test'}));
+ assert.equal((await owner.call('me')).data.me.emailVerified,false);
+ const r=await applicant.call('register','POST',registration('first-new-applicant'));assert.equal(r.status,200);
+ const pending=(await db.prepare("SELECT * FROM mail_outbox WHERE recipient='office@example.test'").all()).results;
+ assert.equal(pending.length,1);assert.equal(pending[0].attempts,1);
+ assert(pending[0].body.includes('first-new-applicant'));
+ defer=false;await db.prepare('UPDATE mail_outbox SET next_attempt_at=0').run();
+ const result=await (await mf.getWorker()).scheduled({cron:'*/5 * * * *'});assert.equal(result.outcome,'ok');
+ assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM mail_outbox WHERE recipient='office@example.test'").first()).n,0);
+ const verify=emailToken(mails,'office@example.test');assert(verify);
+ assert.equal((await owner.call('email/verify','POST',{token:verify})).status,200);
+ const begin=mails.length;assert.equal((await next.call('register','POST',registration('second-new-applicant'))).status,200);
+ const notices=mails.slice(begin).filter(m=>m.subject==='בקשת הרשמה חדשה — בית המדרש'&&m.to[0].email==='office@example.test');
+ assert.equal(notices.length,1,'The configured mailbox and verified administrator must not receive duplicates');
+ assert(notices[0].textContent.includes('second-new-applicant'));
+});

@@ -65,6 +65,16 @@ try{
  await member.locator('#studySummaryForm [type=submit]').click();
  await expect(member.locator('#summaryCards')).toContainText('תמצית המשתתף');await member.locator('#close').click();
  await owner.locator('#refresh').click();await expect(owner.locator('#main')).toContainText('עמדה שנכתבה לאחר אישור המנהל');
+
+ await expect(owner.locator('#search')).toHaveAttribute('placeholder','חיפוש בכל הסוגיות, למשל: הכסיף, דומה לדג…');
+ await expect(owner.locator('[data-author-message]').filter({hasText:'עמדה שנכתבה לאחר אישור המנהל'})).toHaveCount(1);
+ await expect(owner.locator('[data-author-message]').filter({hasText:'עמדה שנכתבה לאחר אישור המנהל'})).toContainText('תגובה מממשק הטלפון');
+ await owner.locator('[data-author-message]').filter({hasText:'עמדה שנכתבה לאחר אישור המנהל'}).locator('.posthead [data-author-id]').click();
+ await expect(owner.locator('#modalTitle')).toHaveText('כל דברי משתתף מעודכן');
+ await expect(owner.locator('#authorWorks')).toContainText('עמדה שנכתבה לאחר אישור המנהל');
+ await expect(owner.locator('#authorWorks')).toContainText('תמצית המשתתף');
+ await expect(owner.locator('.profile-header [data-private-user]')).toBeVisible();
+ await owner.locator('#close').click();
  await owner.locator('#studyCompare').click();
  await owner.locator('#studyCompareForm [name=users]').nth(0).check();
  await owner.locator('#studyCompareForm [name=users]').nth(1).check();
