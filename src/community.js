@@ -2,7 +2,7 @@
 export const communityRoutes={
  'community/proof':'GET','community/reply':'POST','community/edit-reply':'PUT',
  'community/vote':'PUT','community/people':'GET','community/reorder':'PUT',
- 'community/personal':'GET','community/save':'PUT','community/search':'GET','community/latest':'GET'
+ 'community/personal':'GET','community/save':'PUT','community/search':'GET','community/latest':'GET','community/seen':'PUT','community/verdicts':'GET'
 };
 const all=(db,s,...a)=>db.prepare(s).bind(...a).all().then(r=>r.results);
 const first=(db,s,...a)=>db.prepare(s).bind(...a).first();
@@ -111,10 +111,24 @@ export async function communityApi(path,{db,user,d,url,h,admin,readNode,topicMet
   await db.prepare('INSERT INTO study_personal(user_id,kind,item_key,payload,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(user_id,kind,item_key) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at').bind(user.id,kind,key,encoded,stamp()).run();
   return json({ok:true});
  }
+ if(path==='community/verdicts'){
+  const t=await topicMeta(db,q('topicId'),fail);
+  const rows=await all(db,"SELECT r.id,json_extract(r.payload,'$.title') AS title,COALESCE(SUM(v.verdict='agree'),0) AS agree,COALESCE(SUM(v.verdict='disagree'),0) AS disagree,COALESCE(SUM(v.verdict='uncertain'),0) AS uncertain FROM study_resources r LEFT JOIN study_votes v ON v.resource_id=r.id AND v.resource_updated_at=r.updated_at WHERE r.topic_id=? AND r.kind='evidence' AND r.archived=0 GROUP BY r.id ORDER BY r.rank,r.id LIMIT 2001",t.id);
+  return json({cards:rows.slice(0,2000),limited:rows.length>2000});
+ }
  if(path==='community/latest'){
   const before=Number(q('before')||Number.MAX_SAFE_INTEGER);if(!Number.isSafeInteger(before)||before<1)fail(400,'ערך לא תקין.');
-  const rows=await all(db,eventSelect+" WHERE e.id<? AND "+publicEvent+" AND e.action<>'hide' ORDER BY e.id DESC LIMIT 101",before);
-  return json({events:rows.slice(0,100).map(eventView),more:rows.length>100});
+  const seen=user?await first(db,'SELECT cursor FROM study_seen WHERE user_id=?',user.id):null;
+  const after=user&&q('unread')==='1'?(seen?.cursor||0):0;
+  const rows=await all(db,eventSelect+" WHERE e.id<? AND e.id>? AND "+publicEvent+" AND e.action<>'hide' ORDER BY e.id DESC LIMIT 101",before,after);
+  return json({events:rows.slice(0,100).map(eventView),more:rows.length>100,cursor:rows[0]?.id||seen?.cursor||0});
+ }
+ if(path==='community/seen'){
+  requireUser(user);
+  if(!Number.isSafeInteger(d.through)||d.through<0)fail(400,'ערך לא תקין.');
+  const max=(await first(db,'SELECT COALESCE(MAX(id),0) AS id FROM study_events')).id;
+  await db.prepare('INSERT INTO study_seen(user_id,cursor) VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET cursor=MAX(study_seen.cursor,excluded.cursor)').bind(user.id,Math.min(d.through,max)).run();
+  return json({ok:true});
  }
  if(path==='community/search'){
   const query=(q('q')||'').trim();if(query.length<2||query.length>160)fail(400,'יש להזין 2–160 תווים.');
