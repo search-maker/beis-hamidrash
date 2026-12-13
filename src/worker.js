@@ -1,6 +1,7 @@
 import { checkMail, sendAccountLink, queuedMail, flushMail } from './mail.js';
 import { studyRoutes, studyApi, branchMeta, topicMeta, queueStudyMail } from './study.js';
 import { commentVisible } from './community.js';
+import { privateRoutes, privateApi } from './private.js';
 
 const SESSION_SECONDS = 7 * 86400;
 const ITERATIONS = 100000; // Workers Web Crypto supports up to 100,000 PBKDF2 iterations.
@@ -39,14 +40,14 @@ function text(data, key, max, required = false, trim = true) {
   if (typeof v !== 'string' || v.length > max || (required && !v.trim())) fail(400, 'שדה לא תקין: ' + key);
   return trim ? v.trim() : v;
 }
-function password(data, key = 'password') {
+function password(data, key = 'password', minimum = 8) {
   const p = text(data, key, 128, true, false);
-  if (p.length < 12) fail(400, 'הסיסמה צריכה להכיל לפחות 12 תווים.');
+  if (p.length < minimum) fail(400, 'הסיסמה צריכה להכיל לפחות '+minimum+' תווים.');
   return p;
 }
 function handle(data) {
-  const value = text(data, 'handle', 40, true).normalize('NFKC').toLowerCase();
-  if (!/^[\p{L}\p{N}_-]{3,40}$/u.test(value)) fail(400, 'שם כניסה: 3–40 אותיות, ספרות, מקף או קו תחתון.');
+  const value = text(data, 'handle', 80, true).normalize('NFKC').trim().replace(/ +/g,' ').toLowerCase();
+  if (!/^[\p{L}\p{N}_-]+(?: [\p{L}\p{N}_-]+)*$/u.test(value)||value.length<3||value.length>40) fail(400, 'שם כניסה: 3–40 אותיות או ספרות; ניתן לכלול רווח, מקף או קו תחתון.');
   return value;
 }
 function emailAddress(data) {
@@ -151,7 +152,7 @@ async function api(req, env) {
   const writes = !['GET','HEAD'].includes(method);
   if (writes && (req.headers.get('Origin') !== url.origin || req.headers.get('Sec-Fetch-Site') === 'cross-site')) fail(403, 'מקור הבקשה אינו מורשה.');
   const routes = {
-    ...studyRoutes,
+    ...studyRoutes,...privateRoutes,
     me:'GET', register:'POST', login:'POST', recover:'POST', 'password/reset':'POST', 'email/verify':'POST', 'email/resend':'POST', logout:'POST', profile:'PUT', branch:'GET', position:'PUT', comment:'POST', history:'GET', proposal:'POST',
     admin:'GET', 'admin/user':'POST', 'admin/role':'POST', 'admin/editorial':'PUT', 'admin/moderate':'POST', 'admin/proposal':'POST'
   };
@@ -170,12 +171,14 @@ async function api(req, env) {
     await rate(db, 'write:'+user.id, 120, 60);
   }
   if (Object.hasOwn(studyRoutes,path)) return studyApi(path,{db,user,d,url,env,h:{fail,json,text,list,choice,requireUser,id}});
+  if (Object.hasOwn(privateRoutes,path)) return privateApi(path,{db,user,d,url,h:{fail,json,text,requireUser,rate,now}});
   if (path === 'me') return json({ me:publicUser(user), ownerReady:!!await db.prepare('SELECT id FROM users WHERE is_owner=1').first() });
   if (path === 'register') {
-    const h = handle(d), p = password(d), name = text(d,'name',60,true), note = text(d,'applicationNote',600), email=emailAddress(d);
+    const h = handle(d), name = text(d,'name',60,true), note = text(d,'applicationNote',600), email=emailAddress(d);
     checkMail(env);
     if (d.accept !== true) fail(400, 'יש להסכים לכללי ההשתתפות.');
     const owner = await db.prepare('SELECT id FROM users WHERE is_owner=1').first();
+    const p=password(d,'password',owner?8:12);
     if (!owner) {
       if (!env.ADMIN_SETUP_CODE || env.ADMIN_SETUP_CODE.length < 32) fail(503, 'קוד הקמת המנהל טרם הוגדר.');
       if (!equal(await sha(text(d,'adminCode',200,true,false)),await sha(env.ADMIN_SETUP_CODE))) fail(403, 'קוד הקמה שגוי.');
@@ -195,7 +198,7 @@ async function api(req, env) {
   }
   if (path === 'login') {
     const u=await db.prepare('SELECT * FROM users WHERE handle=?').bind(handle(d)).first();
-    const valid = await verifyPassword(password(d),u?.password_hash);
+    const valid = await verifyPassword(text(d,'password',128,true,false),u?.password_hash);
     if (!u || !valid || u.status==='blocked') fail(401,'שם הכניסה או הסיסמה שגויים, או שהחשבון חסום.');
     return newSession(db,u.id,req);
   }
@@ -217,7 +220,7 @@ async function api(req, env) {
       operations=[db.prepare(`UPDATE users SET email_verified_at=? WHERE id=? AND status<>'blocked' AND ${tokenGuard}`).bind(now(),target.id,digest,purpose,time)];
     } else {
       operations=[
-        db.prepare(`UPDATE users SET password_hash=?,email_verified_at=COALESCE(email_verified_at,?) WHERE id=? AND status<>'blocked' AND ${tokenGuard}`).bind(await hashPassword(password(d)),now(),target.id,digest,purpose,time),
+        db.prepare(`UPDATE users SET password_hash=?,email_verified_at=COALESCE(email_verified_at,?) WHERE id=? AND status<>'blocked' AND ${tokenGuard}`).bind(await hashPassword(password(d,'password',target.role==='admin'?12:8)),now(),target.id,digest,purpose,time),
         db.prepare("DELETE FROM sessions WHERE user_id=? AND EXISTS(SELECT 1 FROM account_tokens t JOIN users u ON u.id=t.user_id WHERE t.token_hash=? AND t.purpose=? AND t.expires_at>? AND t.email=u.email AND u.status<>'blocked')").bind(target.id,digest,purpose,time)
       ];
     }
@@ -253,7 +256,7 @@ async function api(req, env) {
     }
     const updates=[db.prepare('UPDATE users SET display_name=?,email=?,email_verified_at=CASE WHEN email=? THEN email_verified_at ELSE NULL END WHERE id=?').bind(name,email,email,user.id)];
     if (d.password) {
-      const hash=await hashPassword(password(d));
+      const hash=await hashPassword(password(d,'password',user.role==='admin'?12:8));
       updates.push(db.prepare('UPDATE users SET password_hash=? WHERE id=?').bind(hash,user.id),db.prepare('DELETE FROM sessions WHERE user_id=?').bind(user.id));
     }
     if(changed) updates.push(db.prepare('DELETE FROM account_tokens WHERE user_id=?').bind(user.id));
