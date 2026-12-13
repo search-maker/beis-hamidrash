@@ -9,7 +9,7 @@ const catalog=JSON.parse(readFileSync('src/catalog.json','utf8'));
 const bid=Object.keys(catalog.branches)[0],tid=catalog.branches[bid].topicId;
 const browser=await chromium.launch({headless:true,...(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:{}),args:['--no-sandbox']});
 const errors=[];
-const track=p=>{p.on('pageerror',e=>errors.push(e.message));p.on('console',m=>{if(m.type()==='error')errors.push(m.text());});};
+const track=p=>{p.on('pageerror',e=>{errors.push(e.message);console.error('Browser exception:',e.message)});p.on('console',m=>{if(m.type()==='error'){errors.push(m.text());console.error('Browser console:',m.text())}});};
 const owner=await (await browser.newContext({viewport:{width:1440,height:1000}})).newPage();track(owner);
 const member=await (await browser.newContext({viewport:{width:390,height:844}})).newPage();track(member);
 const pass='UI-test-password-12345',memberHandle='ui-member';
@@ -101,4 +101,4 @@ try{
  await owner.locator('#close').click();mkdirSync('test-results',{recursive:true});await owner.screenshot({path:'test-results/desktop.png',fullPage:true});await member.screenshot({path:'test-results/mobile.png',fullPage:true});
  assert.deepEqual(errors,[]);
  console.log('UI passed: registration and email verification, approval emails, additional admin appointment, content and history, mobile layout, email password reset. No real messages sent.');
-}finally{await browser.close();await mf.dispose();}
+}catch(e){mkdirSync('test-results',{recursive:true});for(const [label,p] of [['owner',owner],['member',member]]){try{console.log(label,'URL:',p.url(),'modal:',await p.locator('#modalTitle').textContent(),'notice:',await p.locator('#systemNotice').textContent());await p.screenshot({path:'test-results/'+label+'-failure.png',fullPage:true})}catch{}}throw e}finally{await browser.close();await mf.dispose();}
