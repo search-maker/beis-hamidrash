@@ -2,7 +2,7 @@
 export const communityRoutes={
  'community/proof':'GET','community/reply':'POST','community/edit-reply':'PUT',
  'community/vote':'PUT','community/people':'GET','community/reorder':'PUT',
- 'community/personal':'GET','community/save':'PUT','community/search':'GET','community/latest':'GET','community/seen':'PUT','community/verdicts':'GET'
+ 'community/personal':'GET','community/save':'PUT','community/search':'GET','community/latest':'GET','community/seen':'PUT','community/verdicts':'GET','community/author':'GET'
 };
 const all=(db,s,...a)=>db.prepare(s).bind(...a).all().then(r=>r.results);
 const first=(db,s,...a)=>db.prepare(s).bind(...a).first();
@@ -32,6 +32,16 @@ export async function communityApi(path,{db,user,d,url,h,admin,readNode,topicMet
   const rows=await all(db,'SELECT pp.*,u.display_name FROM study_proof_posts pp JOIN study_resources pr ON pr.id=pp.resource_id JOIN study_nodes pn ON pn.id=pp.branch_id JOIN users u ON u.id=pp.user_id WHERE pp.resource_id=? '+(admin?'':'AND '+proofVisible('pp','pr','pn'))+' ORDER BY pp.created_at,pp.id LIMIT 101 OFFSET ?',r.id,offset);
   const votes=await all(db,'SELECT v.verdict,u.display_name,u.id AS user_id FROM study_votes v JOIN users u ON u.id=v.user_id WHERE v.resource_id=? AND v.resource_updated_at=? ORDER BY u.display_name,u.id LIMIT 501',r.id,r.updated_at);
   return json({replies:rows.slice(0,100).map(proofView),more:rows.length>100,votes:votes.slice(0,500).map(v=>({verdict:v.verdict,name:v.display_name,userId:v.user_id})),votesLimited:votes.length>500});
+ }
+ if(path==='community/author'){
+  const uid=q('id');
+  if(!bounded(uid,80)||!uid)fail(404,'המשתתף לא נמצא.');
+  const u=await first(db,'SELECT id,display_name AS name,status,email_verified_at FROM users WHERE id=?',uid);
+  if(!u)fail(404,'המשתתף לא נמצא.');
+  const topics=await all(db,"SELECT t.id,json_extract(t.payload,'$.title') AS title FROM study_nodes t WHERE t.kind='topic' AND t.archived=0 AND (EXISTS(SELECT 1 FROM positions p JOIN study_nodes n ON n.id=p.branch_id WHERE n.topic_id=t.id AND p.user_id=? AND p.hidden=0 AND "+active('n')+") OR EXISTS(SELECT 1 FROM comments c JOIN study_nodes n ON n.id=c.branch_id LEFT JOIN positions p ON p.id=c.target_id WHERE n.topic_id=t.id AND c.user_id=? AND "+active('n')+" AND "+commentVisible('c','p')+") OR EXISTS(SELECT 1 FROM study_summaries s WHERE s.topic_id=t.id AND s.user_id=? AND s.hidden=0) OR EXISTS(SELECT 1 FROM study_proof_posts pp JOIN study_resources pr ON pr.id=pp.resource_id JOIN study_nodes pn ON pn.id=pp.branch_id WHERE pn.topic_id=t.id AND pp.user_id=? AND "+proofVisible('pp','pr','pn')+") OR EXISTS(SELECT 1 FROM study_nodes n WHERE n.topic_id=t.id AND n.created_by=? AND "+active('n')+") OR EXISTS(SELECT 1 FROM study_resources r WHERE r.topic_id=t.id AND r.created_by=? AND r.archived=0 AND r.kind='evidence')) ORDER BY t.rank,t.id",uid,uid,uid,uid,uid,uid);
+  const canMessage=u.status==='approved'&&!!u.email_verified_at;
+  if(!topics.length&&!canMessage&&user?.id!==uid)fail(404,'המשתתף אינו גלוי.');
+  return json({author:{id:u.id,name:u.name,canMessage},topics});
  }
  if(path==='community/people'){
   requireUser(user,false,true);

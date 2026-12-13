@@ -106,12 +106,15 @@ async function accountLink(db,env,user,purpose) {
   try{await sendAccountLink(env,user.email,purpose,token);return true;}
   catch{console.error('Account email could not be delivered.');return false;}
 }
-async function notifyAdmins(db,env,user) {
+async function registrationNotices(db,env,user) {
   const admins=await db.prepare("SELECT id,email FROM users WHERE role='admin' AND status='approved' AND email_verified_at IS NOT NULL AND email IS NOT NULL").all();
+  const recipients=new Map(admins.results.map(a=>[a.email.toLowerCase(),a.email]));
+  if(env.REGISTRATION_NOTIFY_EMAIL){
+    const email=emailAddress({email:env.REGISTRATION_NOTIFY_EMAIL});recipients.set(email,email);
+  }
   const origin=checkMail(env).origin;
   const message=`בקשת הרשמה חדשה לבית המדרש\n\nכינוי: ${user.display_name}\nשם כניסה: ${user.handle}\n\n${user.application_note?'הערה למנהלים: '+user.application_note+'\n\n':''}לאישור הבקשה, היכנסו לניהול המשתמשים באתר:\n${origin}/\n\nיש להמתין לאימות כתובת המייל של המשתמש לפני אישורו לכתיבה.`;
-  if(admins.results.length) await db.batch(admins.results.map(a=>queuedMail(db,{id:'registration:'+user.id+':'+a.id,email:a.email,subject:'בקשת הרשמה חדשה — בית המדרש',text:message})));
-  await flushMail(db,env);
+  return Promise.all([...recipients.values()].map(async email=>queuedMail(db,{id:'registration:'+user.id+':'+await sha(email.toLowerCase()),email,subject:'בקשת הרשמה חדשה — בית המדרש',text:message})));
 }
 async function notifyPendingRegistrations(db,env,admin) {
   if(admin.role!=='admin'||admin.status!=='approved'||admin.email_verified_at) return;
@@ -185,15 +188,17 @@ async function api(req, env) {
     }
     const uid=id();
     try {
-      await db.prepare('INSERT INTO users(id,handle,display_name,password_hash,recovery_hash,role,status,application_note,created_at,is_owner,email) VALUES(?,?,?,?,?,?,?,?,?,?,?)')
-        .bind(uid,h,name,await hashPassword(p),'',owner?'member':'admin',owner?'pending':'approved',note,now(),owner?0:1,email).run();
+      const insert=db.prepare('INSERT INTO users(id,handle,display_name,password_hash,recovery_hash,role,status,application_note,created_at,is_owner,email) VALUES(?,?,?,?,?,?,?,?,?,?,?)')
+        .bind(uid,h,name,await hashPassword(p),'',owner?'member':'admin',owner?'pending':'approved',note,now(),owner?0:1,email);
+      const notices=owner?await registrationNotices(db,env,{id:uid,display_name:name,handle:h,application_note:note}):[];
+      await db.batch([insert,...notices]);
     } catch (e) {
       if (/UNIQUE constraint/i.test(e.message)) fail(409, 'שם הכניסה או כתובת המייל תפוסים, או שחשבון בעל האתר כבר הוקם.');
       throw e;
     }
     const created=await db.prepare('SELECT * FROM users WHERE id=?').bind(uid).first();
     const emailSent=await accountLink(db,env,created,'verify_email');
-    if(owner) await notifyAdmins(db,env,created);
+    if(owner) await flushMail(db,env);
     return newSession(db,uid,req,{emailSent});
   }
   if (path === 'login') {
@@ -271,7 +276,11 @@ async function api(req, env) {
     const positions=await db.prepare('SELECT p.*,u.display_name FROM positions p JOIN users u ON u.id=p.user_id WHERE p.branch_id=? AND (?=1 OR p.hidden=0) ORDER BY p.created_at LIMIT 500').bind(bid,admin?1:0).all();
     const comments=await db.prepare('SELECT c.*,u.display_name FROM comments c JOIN users u ON u.id=c.user_id LEFT JOIN positions p ON p.id=c.target_id WHERE c.branch_id=? AND (?=1 OR ('+commentVisible('c','p')+')) ORDER BY c.created_at DESC LIMIT 500').bind(bid,admin?1:0).all();
     const e=await db.prepare('SELECT * FROM editorials WHERE branch_id=?').bind(bid).first();
-    return json({positions:positions.results.map(positionView),comments:comments.results.reverse().map(c=>({id:c.id,userId:c.user_id,name:c.display_name,targetId:c.target_id,replyTo:c.reply_to,quotation:c.quotation||'',text:c.text,hidden:!!c.hidden,createdAt:c.created_at,updatedAt:c.updated_at||c.created_at})),editorial:e?{summary:e.summary,agreements:JSON.parse(e.agreements),questions:JSON.parse(e.questions),status:e.status}:null});
+    const ps=positions.results.map(positionView),cs=comments.results.reverse().map(c=>({id:c.id,userId:c.user_id,name:c.display_name,targetId:c.target_id,replyTo:c.reply_to,quotation:c.quotation||'',text:c.text,hidden:!!c.hidden,createdAt:c.created_at,updatedAt:c.updated_at||c.created_at}));
+    const byAuthor=new Map();
+    for(const p of ps)byAuthor.set(p.userId,{userId:p.userId,name:p.name,position:p,replies:[]});
+    for(const c of cs){if(!byAuthor.has(c.userId))byAuthor.set(c.userId,{userId:c.userId,name:c.name,position:null,replies:[]});byAuthor.get(c.userId).replies.push(c)}
+    return json({positions:ps,comments:cs,messages:[...byAuthor.values()],editorial:e?{summary:e.summary,agreements:JSON.parse(e.agreements),questions:JSON.parse(e.questions),status:e.status}:null});
   }
   if (path === 'position') {
     requireUser(user,false,true);
@@ -315,7 +324,15 @@ async function api(req, env) {
     }
     if(quotation&&!(reply?[reply.text]:parent?[parent.thesis,parent.evidence,parent.rebuttal]:[]).some(x=>typeof x==='string'&&x.includes(quotation)))fail(400,'הציטוט אינו קטע מדויק של הדברים הנידונים.');
     const at=now();
-    await db.prepare('INSERT INTO comments(id,branch_id,user_id,target_id,text,created_at,updated_at,reply_to,quotation,ancestry) VALUES(?,?,?,?,?,?,?,?,?,?)').bind(id(),bid,user.id,target,value,at,at,reply?.id||null,quotation,reply?reply.ancestry+reply.id+'/':'/').run();
+    if(!target&&!reply){
+      const existing=await db.prepare('SELECT * FROM comments WHERE branch_id=? AND user_id=? AND target_id IS NULL AND reply_to IS NULL ORDER BY created_at,id LIMIT 1').bind(bid,user.id).first();
+      if(existing){
+        if(existing.hidden)fail(403,'דבריך הוסתרו בידי המנהל.');
+        fail(409,'כבר נכתבה הערה כללית בענף זה. יש לערוך את ההערה הקיימת או להשיב ישירות על דברי חבר.');
+      }
+    }
+    try{await db.prepare('INSERT INTO comments(id,branch_id,user_id,target_id,text,created_at,updated_at,reply_to,quotation,ancestry) VALUES(?,?,?,?,?,?,?,?,?,?)').bind(id(),bid,user.id,target,value,at,at,reply?.id||null,quotation,reply?reply.ancestry+reply.id+'/':'/').run();}
+    catch(e){if(/single general comment/i.test(e.message))fail(409,'יש לערוך את ההערה הכללית הקיימת.');throw e}
     return json({ok:true});
   }
   if (path === 'proposal') {

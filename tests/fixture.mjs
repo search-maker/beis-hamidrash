@@ -6,7 +6,7 @@ export async function createFixture(options={}) {
  const mails=[];
  const mf=new Miniflare(convertV4MiniflareOptions({
   modules:true,scriptPath:'dist/worker.js',compatibilityDate:'2026-12-01',d1Databases:{DB:'test-db'},
-  bindings:{ADMIN_SETUP_CODE:setupCode,BREVO_API_KEY:'test-only-mail-key',MAIL_FROM:'forum@example.test',APP_ORIGIN:'https://example.test'},
+  bindings:{ADMIN_SETUP_CODE:setupCode,BREVO_API_KEY:'test-only-mail-key',MAIL_FROM:'forum@example.test',APP_ORIGIN:'https://example.test',...(options.bindings||{})},
   serviceBindings:{ASSETS:async req=>{
    const path=new URL(req.url).pathname, files={'/':['index.html','text/html; charset=utf-8'],'/app.js':['app.js','text/javascript; charset=utf-8'],'/favicon.svg':['favicon.svg','image/svg+xml']};
    if(!Object.hasOwn(files,path)) return new Response('Not found',{status:404});
