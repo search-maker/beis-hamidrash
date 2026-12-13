@@ -91,7 +91,7 @@ export async function studyApi(path,{db,user,d,url,env,h}) {
   if(new TextEncoder().encode(packed).length>55000)fail(413,'התוכן גדול מדי.');
   if(existing&&kind==='branch'&&['pro','con','other'].some(k=>(old.sides?.[k]||({pro:'צד א׳',con:'צד ב׳',other:'צד נוסף'})[k])!==payload.sides[k])&&await first(db,'SELECT 1 FROM positions WHERE branch_id=? LIMIT 1',nid))fail(409,'לא ניתן לשנות את שמות הצדדים לאחר שנכתבו עמדות. אפשר לבאר את החילוק בגוף הענף.');
   if(existing){
-   const r=await db.prepare("UPDATE study_nodes SET parent_id=?,rank=?,payload=?,archived=?,updated_at=?,edited_by=? WHERE id=? AND updated_at=? AND (kind<>'topic' OR ?=0 OR EXISTS(SELECT 1 FROM study_nodes x WHERE x.kind='topic' AND x.id<>study_nodes.id AND x.archived=0))").bind(parent?.id||null,d.rank,packed,d.archived?1:0,stamp(existing.updated_at),user.id,nid,d.expectedUpdatedAt,d.archived?1:0).run();
+   let r;try{r=await db.prepare("UPDATE study_nodes SET parent_id=?,rank=?,payload=?,archived=?,updated_at=?,edited_by=? WHERE id=? AND updated_at=? AND (kind<>'topic' OR ?=0 OR EXISTS(SELECT 1 FROM study_nodes x WHERE x.kind='topic' AND x.id<>study_nodes.id AND x.archived=0))").bind(parent?.id||null,d.rank,packed,d.archived?1:0,stamp(existing.updated_at),user.id,nid,d.expectedUpdatedAt,d.archived?1:0).run()}catch(e){if(/side labels locked/i.test(e.message))fail(409,'שמות הצדדים נעולים לאחר פרסום עמדה.');throw e}
    if(!r.meta.changes)fail(409,'הפריט השתנה או שהוא הסוגיה האחרונה. רעננו לפני שמירה.');
   } else {
    if(d.archived)fail(400,'יש ליצור פריט גלוי תחילה.');

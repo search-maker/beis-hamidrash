@@ -20,3 +20,16 @@ CREATE UNIQUE INDEX study_report_one_open ON study_reports(reporter_id,entity_ty
 CREATE INDEX study_reports_queue ON study_reports(status,created_at);
 CREATE INDEX study_events_node ON study_events(node_id,id);
 CREATE INDEX study_comment_author ON comments(branch_id,user_id,created_at);
+
+-- Existing display names are unchanged.
+CREATE TRIGGER distinct_new_display_name BEFORE INSERT ON users
+WHEN EXISTS(SELECT 1 FROM users WHERE lower(trim(display_name))=lower(trim(NEW.display_name)))
+BEGIN SELECT RAISE(ABORT,'duplicate display name'); END;
+CREATE TRIGGER study_side_labels_locked BEFORE UPDATE OF payload ON study_nodes
+WHEN OLD.kind='branch' AND EXISTS(SELECT 1 FROM positions WHERE branch_id=OLD.id)
+ AND (
+ COALESCE(json_extract(OLD.payload,'$.sides.pro'),'צד א׳') IS NOT COALESCE(json_extract(NEW.payload,'$.sides.pro'),'צד א׳')
+ OR COALESCE(json_extract(OLD.payload,'$.sides.con'),'צד ב׳') IS NOT COALESCE(json_extract(NEW.payload,'$.sides.con'),'צד ב׳')
+ OR COALESCE(json_extract(OLD.payload,'$.sides.other'),'צד נוסף') IS NOT COALESCE(json_extract(NEW.payload,'$.sides.other'),'צד נוסף')
+ )
+BEGIN SELECT RAISE(ABORT,'side labels locked'); END;

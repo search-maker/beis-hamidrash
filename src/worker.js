@@ -130,11 +130,13 @@ async function readBody(req) {
   const reader = req.body?.getReader();
   if (!reader) fail(400, 'חסר תוכן.');
   const chunks = []; let size = 0;
+  const writing=['/api/position','/api/study/edit','/api/study/resource','/api/study/summary','/api/community/save'].includes(new URL(req.url).pathname);
+  const limit=writing?131072:65536;
   while (true) {
     const { done, value } = await reader.read();
     if (done) break;
     size += value.byteLength;
-    if (size > 65536) { await reader.cancel(); fail(413, 'הבקשה גדולה מדי.'); }
+    if (size > limit) { await reader.cancel(); fail(413, 'הבקשה גדולה מדי.'); }
     chunks.push(value);
   }
   const bytes = new Uint8Array(size); let offset=0;
@@ -177,8 +179,9 @@ async function api(req, env) {
   if (Object.hasOwn(privateRoutes,path)) return privateApi(path,{db,user,d,url,h:{fail,json,text,requireUser,rate,now}});
   if (path === 'me') return json({ me:publicUser(user), ownerReady:!!await db.prepare('SELECT id FROM users WHERE is_owner=1').first() });
   if (path === 'register') {
-    const h = handle(d), name = text(d,'name',60,true), note = text(d,'applicationNote',600), email=emailAddress(d);
+    const h = handle(d), name = text(d,'name',60,true).normalize('NFKC').trim().replace(/ +/g,' '), note = text(d,'applicationNote',600), email=emailAddress(d);
     checkMail(env);
+    if(name.length>60||!name||/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u.test(name))fail(400,'כינוי לא תקין.');
     if (d.accept !== true) fail(400, 'יש להסכים לכללי ההשתתפות.');
     const owner = await db.prepare('SELECT id FROM users WHERE is_owner=1').first();
     const p=password(d,'password',owner?8:12);
@@ -193,6 +196,7 @@ async function api(req, env) {
       const notices=owner?await registrationNotices(db,env,{id:uid,display_name:name,handle:h,application_note:note}):[];
       await db.batch([insert,...notices]);
     } catch (e) {
+      if(/duplicate display name/i.test(e.message))fail(409,'הכינוי כבר בשימוש. בחרו כינוי אחר.');
       if (/UNIQUE constraint/i.test(e.message)) fail(409, 'שם הכניסה או כתובת המייל תפוסים, או שחשבון בעל האתר כבר הוקם.');
       throw e;
     }

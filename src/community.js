@@ -139,7 +139,7 @@ export async function communityApi(path,{db,user,d,url,h,admin,readNode,topicMet
   if(kind==='resume'){const n=await readNode(db,p.nodeId,null,fail);if(key!==n.topic_id)fail(400,'מקום לימוד לא תקין.');payload={topicId:n.topic_id,nodeId:n.id}}
   else if(kind==='bookmark'){if(p.type==='resource'){const r=await resource(p.id);if(key!==r.id)fail(400,'סימניה לא תקינה.');payload={type:'resource',id:r.id,topicId:r.topic_id}}else{const n=await readNode(db,p.id,null,fail);if(key!==n.id)fail(400,'סימניה לא תקינה.');payload={type:'node',id:n.id,topicId:n.topic_id}}}
   else{const f=text(p,'form',40,true),fields=p.fields;if(!['position','comment','summary','proof','structure','evidence'].includes(f)||!fields||typeof fields!=='object'||Array.isArray(fields)||Object.keys(fields).length>50||Object.entries(fields).some(([k,v])=>!bounded(k,60)||(!bounded(v,30000)&&(!Array.isArray(v)||v.length>100||v.some(x=>!bounded(x,300))))))fail(400,'טיוטה לא תקינה.');payload={form:f,fields,title:text(p,'title',200)};}
-  const encoded=JSON.stringify(payload);if(new TextEncoder().encode(encoded).length>55000)fail(413,'הטיוטה גדולה מדי.');
+  const encoded=JSON.stringify(payload);if(new TextEncoder().encode(encoded).length>120000)fail(413,'הטיוטה גדולה מדי.');
   if(!previous){
    const count=await first(db,'SELECT COUNT(*) AS c FROM study_personal WHERE user_id=?',user.id);if(count.c>=1000)fail(400,'נשמרו 1,000 פריטים. הסירו פריטים ישנים תחילה.');
   }
