@@ -756,3 +756,30 @@ test('Admin two-factor setup, login, one-time recovery and password reset preser
  assert.equal((await other.call('login','POST',{handle:'factor-owner',password:'new-factor-password',otp:enabled.data.recoveryCodes[1]})).status,200);
  const disabled=await other.call('security/disable','POST',{currentPassword:'new-factor-password',otp:enabled.data.recoveryCodes[2]});assert.equal(disabled.status,200);assert.equal(disabled.data.me.twoFactor,false);
 });
+
+
+test('Public source attachments are binary, bounded, permissioned and hidden with their source',async t=>{
+ const {mf,db}=await instance();t.after(()=>mf.dispose());
+ const owner=client(mf,'192.0.2.160'),member=client(mf,'192.0.2.161'),visitor=client(mf,'192.0.2.162');
+ const o=await owner.call('register','POST',registration('file-owner',{adminCode:setupCode})),m=await member.call('register','POST',registration('file-member'));
+ assert.equal(o.status,200);assert.equal(m.status,200);assert.equal((await owner.call('admin/user','POST',{id:m.data.me.id,status:'approved'})).status,200);
+ const tid=catalog.branches[bid].topicId;
+ const r=await member.call('study/resource','PUT',{topicId:tid,kind:'evidence',rank:999,archived:false,payload:{title:'מקור עם תצלום',category:'מקורות',source:'ספר',claim:'ראיה',branches:[bid]}});
+ assert.equal(r.status,200,JSON.stringify(r.data));const rid=r.data.id;
+ const file=Buffer.from('%PDF-1.4\n'+ ' '.repeat(300000)+'\n%%EOF\n'),path='https://example.test/api/study/attachment-upload?resourceId='+encodeURIComponent(rid)+'&rights=1&name='+encodeURIComponent('מקור.pdf');
+ const upload=(cookie,body,mime='application/pdf',origin='https://example.test')=>mf.dispatchFetch(path,{method:'POST',headers:{Origin:origin,'Content-Type':mime,Cookie:cookie,'CF-Connecting-IP':'192.0.2.163'},body});
+ assert.equal((await upload('',file)).status,401);
+ assert.equal((await upload(member.cookie,file,'application/pdf','https://other.test')).status,403);
+ assert.equal((await upload(member.cookie,Buffer.from('<html>test</html>'))).status,415);
+ const res=await upload(member.cookie,file);assert.equal(res.status,200,await res.clone().text());const fid=(await res.json()).id;
+ assert.equal((await upload(member.cookie,file)).status,409);
+ assert.equal((await db.prepare('SELECT COUNT(*) AS c FROM study_attachment_chunks WHERE attachment_id=?').bind(fid).first()).c,2);
+ const list=await visitor.call('study/attachments?resourceId='+encodeURIComponent(rid));assert.equal(list.data.items.length,1);assert.equal(list.data.items[0].filename,'מקור.pdf');assert.equal(list.data.canUpload,false);
+ const download=()=>mf.dispatchFetch('https://example.test/api/study/attachment?id='+fid);
+ const binary=await download();assert.equal(binary.status,200);assert.match(binary.headers.get('Content-Disposition'),/^attachment;/);assert.deepEqual(Buffer.from(await binary.arrayBuffer()),file);
+ assert.equal((await member.call('study/attachment-visibility','PUT',{id:fid,hidden:true,expectedUpdatedAt:list.data.items[0].updatedAt})).status,200);
+ assert.equal((await download()).status,404);assert.equal((await visitor.call('study/attachments?resourceId='+encodeURIComponent(rid))).data.items.length,0);
+ const hidden=(await owner.call('study/attachments?resourceId='+encodeURIComponent(rid))).data.items[0];
+ assert.equal((await owner.call('study/attachment-visibility','PUT',{id:fid,hidden:false,expectedUpdatedAt:hidden.updatedAt})).status,200);
+ assert.equal((await download()).status,200);
+});

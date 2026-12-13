@@ -2,6 +2,7 @@ import { checkMail, sendAccountLink, queuedMail, flushMail } from './mail.js';
 import { studyRoutes, studyApi, branchMeta, topicMeta, queueStudyMail } from './study.js';
 import { commentVisible } from './community.js';
 import { factorSecret, encryptFactor, otpStep, recoverySet, consumeFactor } from './totp.js';
+import { attachmentRoutes, attachmentsApi } from './attachments.js';
 import { privateRoutes, privateApi } from './private.js';
 
 const SESSION_SECONDS = 7 * 86400;
@@ -159,14 +160,14 @@ async function api(req, env) {
   const writes = !['GET','HEAD'].includes(method);
   if (writes && (req.headers.get('Origin') !== url.origin || req.headers.get('Sec-Fetch-Site') === 'cross-site')) fail(403, 'מקור הבקשה אינו מורשה.');
   const routes = {
-    ...studyRoutes,...privateRoutes,
+    ...studyRoutes,...privateRoutes,...attachmentRoutes,
     me:'GET', register:'POST', login:'POST','security/setup':'POST','security/enable':'POST','security/disable':'POST','security/recovery-codes':'POST', recover:'POST', 'password/reset':'POST', 'email/verify':'POST', 'email/resend':'POST', logout:'POST', profile:'PUT', branch:'GET', position:'PUT', comment:'POST', history:'GET', proposal:'POST',
     admin:'GET', 'admin/mail':'GET', 'admin/mail-retry':'POST', 'admin/pending-count':'GET', 'admin/user':'POST', 'admin/role':'POST', 'admin/editorial':'PUT', 'admin/moderate':'POST', 'admin/proposal':'POST'
   };
   if (!Object.hasOwn(routes, path)) fail(404, 'הפעולה לא נמצאה.');
   if (routes[path] !== method) fail(405, 'שיטת בקשה אינה נתמכת.');
   const user = await session(req, db);
-  const d = writes ? await readBody(req) : {};
+  const d = writes && path!=='study/attachment-upload' ? await readBody(req) : {};
   if (['register','login','recover','password/reset','email/verify'].includes(path)) {
     const ip = req.headers.get('CF-Connecting-IP') || 'local';
     await rate(db, 'auth:'+await sha(ip), 30, 900);
@@ -177,6 +178,7 @@ async function api(req, env) {
     requireUser(user);
     await rate(db, 'write:'+user.id, 120, 60);
   }
+  if (Object.hasOwn(attachmentRoutes,path)){if(path==='study/attachment-upload'){requireUser(user,false,true);await rate(db,'upload:'+user.id,10,3600);}return attachmentsApi(path,{db,user,d,url,req,h:{fail,json,text,requireUser,id}});}
   if (Object.hasOwn(studyRoutes,path)) return studyApi(path,{db,user,d,url,env,h:{fail,json,text,list,choice,requireUser,id}});
   if (Object.hasOwn(privateRoutes,path)) return privateApi(path,{db,user,d,url,h:{fail,json,text,requireUser,rate,now}});
   if (path === 'me') return json({ me:publicUser(user), ownerReady:!!await db.prepare('SELECT id FROM users WHERE is_owner=1').first() });
@@ -522,7 +524,7 @@ export default {
     response.headers.set('Referrer-Policy','strict-origin-when-cross-origin');
     response.headers.set('X-Frame-Options','DENY');
     response.headers.set('Permissions-Policy','camera=(), microphone=(), geolocation=()');
-    response.headers.set('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
+    response.headers.set('Content-Security-Policy',incoming.pathname==='/api/study/attachment'?"sandbox; default-src 'none'; frame-ancestors 'none'":"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
     if (new URL(req.url).protocol==='https:') response.headers.set('Strict-Transport-Security','max-age=31536000');
     if (isApi) response.headers.set('Cache-Control','no-store');
     return response;
