@@ -158,6 +158,46 @@ function emailAction(mode,token){
  });
 }
 function account(){if(!me){auth(ownerReady?'login':'register');return}modal('החשבון שלי',`<h3>${esc(me.name)}</h3><p>${me.email?'מייל: '+esc(me.email):'טרם הוגדרה כתובת מייל'}</p>${!me.emailVerified?'<p class="pending">יש להוסיף ולאמת כתובת מייל כדי לכתוב ולקבל קישורים לאיפוס סיסמה.</p>':''}<p>שם כניסה: ${esc(me.handle)} · ${me.status==='approved'?'מאושר לכתיבה':'ממתין לאישור בעל האתר'}${me.reviewedAt?' · עדכון: '+esc(fmt(me.reviewedAt)):''}</p><p class="muted">${me.role==='admin'?(me.isOwner?'אתה בעל האתר. באפשרותך לנהל תוכן ומשתמשים ולמנות מנהלים נוספים.':'אתה מנהל בפורום. באפשרותך לאשר משתמשים ולנהל תוכן. מינוי מנהלים נעשה בידי בעל האתר.'):me.status==='approved'?'החשבון מורשה לפרסם ולעדכן את עמדותיך.':'ניתן לעיין בכל הענפים; כתיבה תתאפשר לאחר אישור.'}</p><div class="formactions">${me.email&&!me.emailVerified?'<button id="resendEmail" class="btn">שליחה חוזרת של מייל אימות</button>':''}<button id="editProfile" class="btn outline">עדכון פרטים וסיסמה</button>${(me.role==='admin'||me.twoFactor)&&me.emailVerified?`<button id="securityOpen" class="btn outline">אימות דו־שלבי ${me.twoFactor?'(פעיל)':'(טרם הופעל)'}</button>`:''}<button id="checkAccount" class="btn outline">בדיקת מצב החשבון</button>${me.status==='approved'&&me.emailVerified?'<button id="privateAccount" class="btn outline">הודעות פרטיות</button>':''}${me.role==='admin'?'<button id="adminOpen" class="btn">ניהול בית המדרש ואישור נרשמים</button>':''}<button id="logout" class="btn danger">יציאה</button></div>`);if($('#resendEmail'))$('#resendEmail').onclick=async()=>{try{await api('email/resend','POST',{});toast('מייל האימות נשלח.')}catch(e){toast(e.message)}};$('#editProfile').onclick=editProfile;if($('#securityOpen'))$('#securityOpen').onclick=securitySettings;if($('#privateAccount'))$('#privateAccount').onclick=()=>privateInbox();$('#checkAccount').onclick=async()=>{await refreshMe();render();refresh();account()};$('#logout').onclick=async()=>{try{await api('logout','POST',{});me=null;close();render();refresh();toast('התנתקתם.')}catch(e){toast(e.message)}};if($('#adminOpen'))$('#adminOpen').onclick=()=>{if(atAdmin){close();renderAdminPage()}else admin()}}
+async function backupSettings(){
+ if(!me?.isOwner||!me.emailVerified)return;
+ try{
+  const r=await api('backup/status');
+  modal('גיבויים עצמאיים מוצפנים',`<p>הגיבוי כולל את מסד הנתונים, לרבות כתיבה, קבצים, חשבונות והודעות פרטיות. הוא מוצפן לפני העברתו לאחסון נפרד. רק מי שמחזיק במפתח הפרטי יכול לפתוח אותו.</p><p class="${r.config?'listbox':'pending'}">${r.config?'מפתח ציבורי הוגדר ב־'+esc(fmt(r.config.updated_at))+' · מזהה: '+esc(r.config.fingerprint.slice(0,16)):'טרם הוגדר מפתח. לא ניתן לפרסם גיבוי במסלול הנפרד עד להפעלתו.'}</p><div class="study-buttons"><button class="btn" id="configureBackup">${r.config?'החלפת מפתח הצפנה':'הפעלת גיבוי מוצפן'}</button><a class="btn outline" href="https://github.com/search-maker/beis-hamidrash/actions/workflows/encrypted-backup.yml" target="_blank" rel="noopener noreferrer">הפעלת גיבוי / יומן הגיבויים ב־GitHub</a></div><h3>גיבויים שנרשמו בהצלחה</h3>${r.runs.map(x=>`<div class="adminitem"><b>${esc(fmt(x.completed_at))}</b> · ${Math.max(1,Math.round(x.bytes/1024))} KB · מפתח ${esc(x.fingerprint.slice(0,16))}<p><a href="https://github.com/search-maker/beis-hamidrash/actions/runs/${encodeURIComponent(x.run_id)}/artifacts/${encodeURIComponent(x.artifact_id)}" target="_blank" rel="noopener noreferrer">הורדת הגיבוי המוצפן</a></p><small>SHA-256: ${esc(x.digest)}</small></div>`).join('')||'<p class="muted">עדיין לא נרשם גיבוי עצמאי.</p>'}<p class="muted">הגיבוי השבועי המתוזמן נשמר למשך 90 יום, בכפוף למדיניות GitHub. לשמירה ארוכה יותר הורידו את הקובץ המוצפן למקום בטוח. לשחזור נדרש המפתח הפרטי המתאים; אין אפשרות לשחזר מפתח שאבד.</p>`);
+  $('#configureBackup').onclick=()=>configureBackup(r.config?.fingerprint||null);
+ }catch(e){toast(e.message)}
+}
+async function configureBackup(previous){
+ if(previous&&!confirm('החלפת מפתח תחייב שמירה גם של המפתח הישן לגיבויים הקודמים. להמשיך?'))return;
+ modal('יצירת מפתח הצפנה פרטי','<p class="muted">נוצר מפתח מקומי במכשיר שלך בלבד…</p>');
+ try{
+  const keys=await crypto.subtle.generateKey({name:'RSA-OAEP',modulusLength:3072,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},true,['encrypt','decrypt']);
+  const publicBytes=new Uint8Array(await crypto.subtle.exportKey('spki',keys.publicKey)),privateBytes=new Uint8Array(await crypto.subtle.exportKey('pkcs8',keys.privateKey));
+  const b64=bytes=>btoa(String.fromCharCode(...bytes)),publicKey=b64(publicBytes);
+  const pem='-----BEGIN PRIVATE KEY-----\n'+b64(privateBytes).match(/.{1,64}/g).join('\n')+'\n-----END PRIVATE KEY-----\n';
+  const fingerprint=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',publicBytes)),b=>b.toString(16).padStart(2,'0')).join('');
+  if(!$('#modal').open||$('#modalTitle').textContent!=='יצירת מפתח הצפנה פרטי')return;
+  let verified=false;
+  modal('הפעלת גיבוי — שמירת המפתח אצלך',`<p class="pending">המפתח הפרטי לא יישלח לשרת. שמרו אותו במקום פרטי ובטוח, רצוי גם בעותק נוסף שאינו במחשב זה. בלעדיו אי אפשר לשחזר את הגיבויים.</p><p>מזהה המפתח: <span dir="ltr">${esc(fingerprint.slice(0,16))}</span></p><button class="btn" id="downloadBackupKey">שמירת קובץ המפתח הפרטי</button><form id="backupConfigForm" class="formgrid"><label class="field">בחרו את קובץ המפתח ששמרתם, כדי לוודא שהוא תקין<input type="file" name="keyFile" required accept=".pem"></label><small id="backupKeyState" class="muted">המפתח עדיין לא נבדק.</small>${field('סיסמה נוכחית','currentPassword','password','','required maxlength="128" autocomplete="current-password"')}${me.twoFactor?field('קוד אימות או קוד חירום','otp','text','','required maxlength="64" autocomplete="one-time-code"'):''}<label><input type="checkbox" name="confirm" required> שמרתי את המפתח הפרטי במקום בטוח.</label>${end('הפעלת הגיבויים')}</form>`);
+  $('#downloadBackupKey').onclick=()=>{const u=URL.createObjectURL(new Blob([pem],{type:'application/octet-stream'})),el=document.createElement('a');el.href=u;el.download='beis-hamidrash-backup-'+fingerprint.slice(0,16)+'.pem';document.body.append(el);el.click();el.remove();setTimeout(()=>URL.revokeObjectURL(u),5000)};
+  const form=$('#backupConfigForm'),status=$('#backupKeyState');
+  form.elements.keyFile.onchange=async()=>{
+   verified=false;status.textContent='בודק את הקובץ במכשיר שלך…';
+   try{
+    const file=form.elements.keyFile.files[0];if(!file||file.size>16000)throw Error();
+    const raw=(await file.text()).replace(/-----BEGIN PRIVATE KEY-----|-----END PRIVATE KEY-----|\s/g,'');
+    const key=await crypto.subtle.importKey('pkcs8',Uint8Array.from(atob(raw),c=>c.charCodeAt(0)),{name:'RSA-OAEP',hash:'SHA-256'},false,['decrypt']);
+    const challenge=crypto.getRandomValues(new Uint8Array(32)),cipher=await crypto.subtle.encrypt({name:'RSA-OAEP'},keys.publicKey,challenge);
+    const plain=new Uint8Array(await crypto.subtle.decrypt({name:'RSA-OAEP'},key,cipher));
+    if(!challenge.every((b,i)=>plain[i]===b))throw Error();verified=true;status.textContent='המפתח שנשמר נבדק בהצלחה.';
+   }catch{status.textContent='הקובץ אינו המפתח הפרטי המתאים.'}
+  };
+  wire('#backupConfigForm',async f=>{
+   if(!verified)throw Error('יש לבחור ולאמת תחילה את קובץ המפתח ששמרתם.');
+   await api('backup/config','PUT',{publicKey,expectedFingerprint:previous,currentPassword:val(f,'currentPassword'),otp:val(f,'otp'),confirm:f.has('confirm')});
+   toast('מפתח הגיבויים הוגדר. ניתן להפעיל גיבוי מהקישור ל־GitHub.');await backupSettings();
+  });
+ }catch(e){toast('יצירת מפתח הגיבוי נכשלה: '+e.message)}
+}
 function securityRecovery(codes){
  modal('קודי חירום — שמרו במקום פרטי',`<p class="pending">כל קוד מאפשר כניסה אחת יחד עם הסיסמה, אם אין גישה לאפליקציית האימות. הקודים מוצגים פעם אחת בלבד. הדפיסו או העתיקו אותם ושמרו במקום פרטי; אל תשלחו אותם בדואר או בהודעות.</p><pre class="security-codes" dir="ltr">${esc(codes.join('\n'))}</pre><button class="btn" id="securityDone">שמרתי את הקודים</button>`);
  $('#securityDone').onclick=account;
@@ -206,14 +246,14 @@ function openAdminPage(push=true){
 }
 function renderAdminPage(){
  $('#topics').innerHTML='';$('#sidebar').innerHTML='';$('#rail').innerHTML='';
- $('#main').innerHTML='<section class="paper admin-page"><div class="study-buttons"><button class="btn outline" id="adminHome">חזרה לבית המדרש</button><button class="btn" id="adminReports" hidden>פניות לעיון הגבאים</button></div><div class="kicker">שער הגבאים</div><h1>ניהול בית המדרש</h1><div id="adminPanel"></div></section>';
+ $('#main').innerHTML='<section class="paper admin-page"><div class="study-buttons"><button class="btn outline" id="adminHome">חזרה לבית המדרש</button><button class="btn" id="adminReports" hidden>פניות לעיון הגבאים</button><button class="btn outline" id="adminBackups" hidden>גיבויים מוצפנים</button></div><div class="kicker">שער הגבאים</div><h1>ניהול בית המדרש</h1><div id="adminPanel"></div></section>';
  $('#adminHome').onclick=()=>showHome();
  const panel=$('#adminPanel');
  if(!online){panel.innerHTML='<p class="pending">אין חיבור לשרת. רעננו את הדף כדי לנסות שוב.</p>';return}
  if(!me){panel.innerHTML='<p>הכניסה לשער הגבאים מיועדת למנהלי בית המדרש בלבד.</p><button class="btn" id="adminLogin">כניסה לחשבון המנהל</button>';$('#adminLogin').onclick=()=>auth('login');return}
  if(!canAdmin()){panel.innerHTML='<p>החשבון הנוכחי אינו חשבון מנהל. אין הרשאה לצפות בבקשות הרשמה.</p><button class="btn outline" id="adminAccount">החשבון שלי</button>';$('#adminAccount').onclick=account;return}
  if(!me.emailVerified){panel.innerHTML='<p class="pending">כדי לנהל את בית המדרש יש לאמת תחילה את כתובת המייל של חשבון המנהל.</p><button class="btn" id="adminVerify">אימות המייל שלי</button>';$('#adminVerify').onclick=account;return}
- $('#adminReports').hidden=false;$('#adminReports').onclick=()=>adminReports();
+ $('#adminReports').hidden=false;$('#adminReports').onclick=()=>adminReports();if(me.isOwner){$('#adminBackups').hidden=false;$('#adminBackups').onclick=backupSettings;}
  admin();
 }
 async function admin(filter='pending',offset=0){

@@ -161,7 +161,7 @@ async function api(req, env) {
   if (writes && (req.headers.get('Origin') !== url.origin || req.headers.get('Sec-Fetch-Site') === 'cross-site')) fail(403, 'מקור הבקשה אינו מורשה.');
   const routes = {
     ...studyRoutes,...privateRoutes,...attachmentRoutes,
-    me:'GET', register:'POST', login:'POST','security/setup':'POST','security/enable':'POST','security/disable':'POST','security/recovery-codes':'POST', recover:'POST', 'password/reset':'POST', 'email/verify':'POST', 'email/resend':'POST', logout:'POST', profile:'PUT', branch:'GET', position:'PUT', comment:'POST', history:'GET', proposal:'POST',
+    me:'GET', register:'POST', login:'POST','security/setup':'POST','security/enable':'POST','security/disable':'POST','security/recovery-codes':'POST','backup/status':'GET','backup/config':'PUT', recover:'POST', 'password/reset':'POST', 'email/verify':'POST', 'email/resend':'POST', logout:'POST', profile:'PUT', branch:'GET', position:'PUT', comment:'POST', history:'GET', proposal:'POST',
     admin:'GET', 'admin/mail':'GET', 'admin/mail-retry':'POST', 'admin/pending-count':'GET', 'admin/user':'POST', 'admin/role':'POST', 'admin/editorial':'PUT', 'admin/moderate':'POST', 'admin/proposal':'POST'
   };
   if (!Object.hasOwn(routes, path)) fail(404, 'הפעולה לא נמצאה.');
@@ -219,6 +219,26 @@ async function api(req, env) {
       if(!await consumeFactor(db,u,d.otp,env))fail(401,'קוד האימות אינו תקין או כבר נוצל.');
     }
     return newSession(db,u.id,req,{},u);
+  }
+  if(path.startsWith('backup/')){
+    requireUser(user,true,true);
+    if(!user.is_owner||!user.email_verified_at)fail(403,'הגיבוי העצמאי מסור לבעל האתר בלבד.');
+    if(path==='backup/status'){
+      const config=await db.prepare('SELECT fingerprint,updated_at FROM study_backup_config WHERE singleton=1').first();
+      const runs=await db.prepare('SELECT * FROM study_backup_runs ORDER BY completed_at DESC LIMIT 20').all();
+      return json({config,runs:runs.results});
+    }
+    if(!await verifyPassword(text(d,'currentPassword',128,true,false),user.password_hash))fail(403,'הסיסמה הנוכחית שגויה.');
+    if(user.totp_secret){await rate(db,'factor:'+user.id,10,900);if(!await consumeFactor(db,user,d.otp,env))fail(403,'נדרש קוד אימות תקין שטרם נוצל.');}
+    if(d.confirm!==true)fail(400,'יש לאשר שמירת המפתח הפרטי.');
+    const publicKey=text(d,'publicKey',2000,true);let der,key;
+    try{if(!/^[A-Za-z0-9+/]+={0,2}$/.test(publicKey))throw Error();der=Uint8Array.from(atob(publicKey),c=>c.charCodeAt(0));key=await crypto.subtle.importKey('spki',der,{name:'RSA-OAEP',hash:'SHA-256'},false,['encrypt']);if(key.algorithm.modulusLength<3072||key.algorithm.modulusLength>4096)throw Error()}catch{fail(400,'מפתח הגיבוי הציבורי אינו תקין.');}
+    const fingerprint=hex(await crypto.subtle.digest('SHA-256',der));
+    const old=await db.prepare('SELECT fingerprint FROM study_backup_config WHERE singleton=1').first();
+    if((old?.fingerprint||null)!==d.expectedFingerprint)fail(409,'הגדרות הגיבוי השתנו. פתחו אותן מחדש.');
+    const result=await db.prepare('INSERT INTO study_backup_config(singleton,public_key,fingerprint,updated_at,updated_by) VALUES(1,?,?,?,?) ON CONFLICT(singleton) DO UPDATE SET public_key=excluded.public_key,fingerprint=excluded.fingerprint,updated_at=excluded.updated_at,updated_by=excluded.updated_by WHERE study_backup_config.fingerprint=?').bind(publicKey,fingerprint,now(),user.id,old?.fingerprint||'').run();
+    if(!result.meta.changes)fail(409,'הגדרות הגיבוי השתנו.');
+    return json({ok:true,fingerprint});
   }
   if(path.startsWith('security/')){
     requireUser(user,false,true);
