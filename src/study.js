@@ -1,4 +1,4 @@
-import { checkMail, queuedMail } from './mail.js';
+import { checkMail } from './mail.js';
 
 export const studyRoutes = {
  'study/tree':'GET','study/structure':'PUT','study/compare':'GET','study/summaries':'GET',
@@ -73,7 +73,10 @@ export async function studyApi(path,{db,user,d,url,env,h}) {
    payload.references=p.references.map(a=>{const u=text(a,'url',2000,true);let valid=false;try{valid=['https:','http:'].includes(new URL(u).protocol)}catch{}if(!valid)fail(400,'קישור מקור לא תקין.');return {title:text(a,'title',300,true),url:u,kind:text(a,'kind',150)}});
    payload.sides={pro:'צד א׳',con:'צד ב׳',other:'צד נוסף',...(old.sides||{})};
    if(p.sides){for(const k of ['pro','con','other'])payload.sides[k]=text(p.sides,k,200,true)}
-   payload.related=JSON.parse(await validRefs(tid,p.related||[])).filter(x=>x!==nid);
+   if(!Array.isArray(p.related)||p.related.length>100||p.related.some(x=>typeof x!=='string'||x.length>80))fail(400,'הפניות אינן תקינות.');
+   const related=new Set((await all(db,"SELECT id FROM study_nodes WHERE topic_id=? AND kind='branch'",tid)).map(x=>x.id));
+   if(p.related.some(x=>!related.has(x)))fail(400,'הענפים המקבילים חייבים להשתייך לאותה סוגיה.');
+   payload.related=[...new Set(p.related)].filter(x=>x!==nid);
   }
   const packed=JSON.stringify(payload);
   if(packed.length>55000)fail(413,'התוכן גדול מדי.');
@@ -146,7 +149,8 @@ export async function studyApi(path,{db,user,d,url,env,h}) {
    sets='side=?,thesis=?,evidence=?,rebuttal=?,sources=?,status=?';
    args=[choice(d.side,sides),text(d,'thesis',5000,true),text(d,'evidence',12000),text(d,'rebuttal',12000),JSON.stringify(list(d,'sources')),choice(d.status,['open','partial','agreed','withdrawn'])];
   }
-  const r=await db.prepare('UPDATE '+table+' SET '+sets+',updated_at=?,edited_by=? WHERE id=? AND updated_at=?').bind(...args,at,user.id,eid,d.expectedUpdatedAt??'').run();
+  const revision=type==='comment'?'COALESCE(updated_at,created_at)':'updated_at';
+  const r=await db.prepare('UPDATE '+table+' SET '+sets+',updated_at=?,edited_by=? WHERE id=? AND '+revision+'=?').bind(...args,at,user.id,eid,d.expectedUpdatedAt??'').run();
   if(!r.meta.changes)fail(409,'הפריט השתנה. רעננו לפני עריכה.');
   return json({ok:true});
  }

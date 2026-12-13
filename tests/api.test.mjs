@@ -252,3 +252,100 @@ test('Upgrading a version-one database preserves the founder, members and existi
  assert.equal((await db.prepare("SELECT thesis FROM positions WHERE id='old-post'").first()).thesis,'דיון קיים');
  assert.equal((await db.prepare('SELECT COUNT(*) count FROM users').first()).count,2);
 });
+
+
+test('Study platform: structure, history, comparison, summaries and watches preserve permissions and data',async t=>{
+ const {mf,db,mails}=await instance();t.after(()=>mf.dispose());
+ const owner=client(mf,'192.0.2.30'),a=client(mf,'192.0.2.31'),b=client(mf,'192.0.2.32'),visitor=client(mf,'192.0.2.33');
+ const tid=catalog.branches[bid].topicId,otherTid=catalog.topics.find(x=>x!==tid);
+ const o=await owner.call('register','POST',registration('study-owner',{adminCode:setupCode}));assert.equal(o.status,200);
+ const ra=await a.call('register','POST',registration('study-a')),rb=await b.call('register','POST',registration('study-b'));
+ assert.equal(ra.status,200);assert.equal(rb.status,200);
+ const aid=ra.data.me.id,buid=rb.data.me.id;
+ assert.equal((await owner.call('admin/user','POST',{id:aid,status:'approved'})).status,200);
+ assert.equal((await owner.call('admin/user','POST',{id:buid,status:'approved'})).status,200);
+ const tree=(await visitor.call('study/tree')).data.nodes;
+ assert.equal(tree.filter(x=>x.kind==='branch').length,Object.keys(catalog.branches).length);
+ const original=tree.find(x=>x.id===bid),chapter=tree.find(x=>x.id===original.parentId),otherChapter=tree.find(x=>x.kind==='chapter'&&x.topicId===otherTid);
+ assert.equal((await a.call('study/tree?all=1')).status,403);
+ const editNode=(n,extra={})=>({id:n.id,kind:n.kind,parentId:n.parentId,rank:n.rank,archived:n.archived,payload:n.payload,expectedUpdatedAt:n.updatedAt,...extra});
+ await t.test('Administrator edits, creates and archives hierarchy with stable identifiers',async()=>{
+  const edit=editNode(original,{payload:{...original.payload,title:'כותרת מתוקנת'}});
+  assert.equal((await a.call('study/structure','PUT',edit)).status,403);
+  assert.equal((await owner.call('study/structure','PUT',edit)).status,200);
+  assert.equal((await owner.call('study/structure','PUT',edit)).status,409);
+  const hist=await visitor.call('study/history?type=node&id='+bid);
+  assert.equal(hist.status,200);assert.equal(hist.data.versions[0].before.payload.title,original.payload.title);
+  assert.equal(hist.data.versions[0].after.payload.title,'כותרת מתוקנת');
+  const made=await owner.call('study/structure','PUT',{kind:'branch',parentId:chapter.id,rank:1000,archived:false,payload:{title:'ענף חדש',shortTitle:'חדש',subtitle:'',summary:'נושא לבירור',editorNote:'',status:'open',agreements:[],questions:[],arguments:[],references:[],related:[]}});
+  assert.equal(made.status,200);assert.equal((await visitor.call('branch?id='+made.data.id)).status,200);
+  assert.equal((await a.call('position','PUT',position({branchId:made.data.id}))).status,200);
+ });
+ let ap,bp,comment;
+ await t.test('Posts, direct replies, summaries and comparison',async()=>{
+  assert.equal((await a.call('study/watch','PUT',{topicId:tid,level:1,email:false})).status,200);
+  assert.equal((await a.call('position','PUT',position({thesis:'עמדת א'}))).status,200);
+  assert.equal((await b.call('position','PUT',position({thesis:'עמדת ב'}))).status,200);
+  const r=(await visitor.call('branch?id='+bid)).data;
+  ap=r.positions.find(x=>x.userId===aid);bp=r.positions.find(x=>x.userId===buid);
+  assert.equal((await a.call('study/inbox')).data.unread,0,'Replies-only excludes unrelated posts');
+  assert.equal((await b.call('comment','POST',{branchId:bid,text:'תשובה לא',targetId:ap.id})).status,200);
+  comment=(await visitor.call('branch?id='+bid)).data.comments[0];
+  assert.equal((await a.call('study/inbox')).data.unread,1);
+  assert.equal((await a.call('study/summary','PUT',{topicId:tid,body:'תמצית א',refs:[otherChapter.id]})).status,400);
+  assert.equal((await a.call('study/summary','PUT',{topicId:tid,body:'תמצית א',refs:[chapter.id,bid]})).status,200);
+  assert.equal((await b.call('study/summary','PUT',{topicId:tid,body:'תמצית ב',refs:[bid]})).status,200);
+  const summary=(await a.call('study/summaries?topicId='+tid)).data.mine;
+  assert.equal((await a.call('study/summary','PUT',{topicId:tid,body:'תמצית מעודכנת',refs:[bid],expectedUpdatedAt:summary.updatedAt})).status,200);
+  assert.equal((await a.call('study/summary','PUT',{topicId:tid,body:'גרסה ישנה',refs:[],expectedUpdatedAt:summary.updatedAt})).status,409);
+  assert.equal((await visitor.call('study/history?type=summary&id='+summary.id)).data.versions[0].before.body,'תמצית א');
+  const compare=await visitor.call('study/compare?topicId='+tid+'&users='+aid+','+buid+'&branchId='+bid);
+  assert.equal(compare.status,200);assert.equal(compare.data.positions.length,2);assert.equal(compare.data.comments.length,1);assert.equal(compare.data.summaries.length,2);
+  assert(!JSON.stringify(compare.data).includes('@example.test'));
+ });
+ await t.test('Comment author and administrator edits retain attribution and version history',async()=>{
+  const body={type:'comment',id:comment.id,text:'תשובה מתוקנת',expectedUpdatedAt:comment.updatedAt};
+  assert.equal((await a.call('study/edit','PUT',body)).status,403);
+  assert.equal((await b.call('study/edit','PUT',body)).status,200);
+  assert.equal((await b.call('study/edit','PUT',body)).status,409);
+  let c=(await visitor.call('branch?id='+bid)).data.comments[0];
+  assert.equal((await owner.call('study/edit','PUT',{...body,text:'עריכת המנהל',expectedUpdatedAt:c.updatedAt})).status,200);
+  c=(await visitor.call('branch?id='+bid)).data.comments[0];assert.equal(c.userId,buid);
+  const h=(await visitor.call('study/history?type=comment&id='+c.id)).data.versions;
+  assert.equal(h[0].actor,'study-owner');assert.equal(h[0].before.text,'תשובה מתוקנת');
+  const pBody={type:'position',id:ap.id,side:ap.side,thesis:'עריכה על ידי עורך',evidence:ap.evidence,rebuttal:ap.rebuttal,sources:ap.sources,status:ap.status,expectedUpdatedAt:ap.updatedAt};
+  assert.equal((await b.call('study/edit','PUT',pBody)).status,403);
+  assert.equal((await owner.call('study/edit','PUT',pBody)).status,200);
+  const p=(await visitor.call('branch?id='+bid)).data.positions.find(x=>x.id===ap.id);assert.equal(p.userId,aid);
+  assert.equal((await visitor.call('study/history?type=position&id='+p.id)).data.versions[0].actor,'study-owner');
+ });
+ await t.test('Watch levels, private inbox, opt-out and reading cursor',async()=>{
+  const inbox=await a.call('study/inbox');assert(inbox.data.unread>=1);
+  assert.equal((await visitor.call('study/inbox')).status,401);
+  assert.equal((await a.call('study/read','POST',{through:inbox.data.events[0].id})).status,200);
+  assert.equal((await a.call('study/inbox')).data.unread,0);
+  assert.equal((await a.call('study/watch','PUT',{topicId:tid,level:0,email:false})).status,200);
+  assert.equal((await a.call('comment','POST',{branchId:bid,text:'לא להפעיל שוב מעקב'})).status,200);
+  assert.equal((await a.call('study/watches')).data.watches.find(w=>w.topicId===tid).level,0);
+  assert.equal((await b.call('study/watch','PUT',{topicId:tid,level:3,email:true})).status,200);
+  assert.equal((await owner.call('comment','POST',{branchId:bid,text:'הודעה חדשה'})).status,200);
+  assert((await b.call('study/inbox')).data.unread>0);
+  const before=mails.length;
+  // Run the actual scheduled Worker handler (mocked provider, no real mail).
+  await mf.dispatchScheduled();
+  assert(mails.slice(before).some(m=>m.to[0].email==='study-b@example.test'&&m.subject.startsWith('עדכונים —')));
+  assert(!mails.slice(before).some(m=>m.to[0].email==='study-a@example.test'&&m.subject.startsWith('עדכונים —')));
+  assert.equal((await b.call('study/watch','PUT',{topicId:tid,level:0,email:false})).status,200);
+ });
+ await t.test('Archive protects whole chapter and all public APIs; restore keeps original discussion',async()=>{
+  assert.equal((await owner.call('study/structure','PUT',editNode(chapter,{archived:true}))).status,200);
+  assert.equal((await visitor.call('branch?id='+bid)).status,404);
+  assert.equal((await visitor.call('history?id='+ap.id)).status,404);
+  assert.equal((await visitor.call('study/history?type=comment&id='+comment.id)).status,404);
+  assert.equal((await a.call('comment','POST',{branchId:bid,text:'לא גלוי'})).status,404);
+  const closed=(await visitor.call('study/tree')).data.nodes;assert(!closed.some(n=>n.id===bid));
+  const latest=(await owner.call('study/tree?all=1')).data.nodes.find(n=>n.id===chapter.id);
+  assert.equal((await owner.call('study/structure','PUT',editNode(latest,{archived:false}))).status,200);
+  assert.equal((await visitor.call('branch?id='+bid)).data.positions.length,2);
+ });
+});

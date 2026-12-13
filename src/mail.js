@@ -31,6 +31,11 @@ export async function flushMail(db,env) {
  const time=Math.floor(Date.now()/1000);
  const pending=await db.prepare('SELECT * FROM mail_outbox WHERE attempts<8 AND next_attempt_at<=? ORDER BY next_attempt_at LIMIT 50').bind(time).all();
  for(const item of pending.results) {
+  if(item.id.startsWith('study:')){
+   const [,uid,tid]=item.id.split(':');
+   const valid=await db.prepare("SELECT 1 FROM study_watches w JOIN users u ON u.id=w.user_id JOIN study_nodes n ON n.id=w.topic_id WHERE w.user_id=? AND w.topic_id=? AND w.level>0 AND w.email=1 AND u.status='approved' AND u.email_verified_at IS NOT NULL AND u.email=? AND n.archived=0").bind(uid,tid,item.recipient).first();
+   if(!valid){await db.prepare('DELETE FROM mail_outbox WHERE id=?').bind(item.id).run();continue;}
+  }
   // Lease the message so simultaneous requests and the scheduler don't send it together.
   const claim=await db.prepare('UPDATE mail_outbox SET next_attempt_at=? WHERE id=? AND next_attempt_at=?').bind(time+120,item.id,item.next_attempt_at).run();
   if(!claim.meta.changes) continue;
