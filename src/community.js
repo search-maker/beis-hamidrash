@@ -28,10 +28,16 @@ export async function communityApi(path,{db,user,d,url,h,admin,readNode,topicMet
  };
  if(path==='community/proof'){
   const r=await resource(q('id'),admin);
-  const offset=Number(q('offset')||0);if(!Number.isSafeInteger(offset)||offset<0||offset>1000000)fail(400,'ערך לא תקין.');
+  let offset=Number(q('offset')||0);if(!Number.isSafeInteger(offset)||offset<0||offset>1000000)fail(400,'ערך לא תקין.');
+  const focus=q('focus');
+  if(focus){
+   const p=await getReply(focus,admin);if(p.resource_id!==r.id)fail(404,'התגובה אינה שייכת לראיה.');
+   const preceding=await first(db,"SELECT COUNT(*) AS count FROM study_proof_posts pp JOIN study_resources pr ON pr.id=pp.resource_id JOIN study_nodes pn ON pn.id=pp.branch_id WHERE pp.resource_id=? "+(admin?'':'AND '+proofVisible('pp','pr','pn'))+" AND (pp.created_at<? OR (pp.created_at=? AND pp.id<?))",r.id,p.created_at,p.created_at,p.id);
+   offset=Math.floor(preceding.count/100)*100;
+  }
   const rows=await all(db,'SELECT pp.*,u.display_name FROM study_proof_posts pp JOIN study_resources pr ON pr.id=pp.resource_id JOIN study_nodes pn ON pn.id=pp.branch_id JOIN users u ON u.id=pp.user_id WHERE pp.resource_id=? '+(admin?'':'AND '+proofVisible('pp','pr','pn'))+' ORDER BY pp.created_at,pp.id LIMIT 101 OFFSET ?',r.id,offset);
   const votes=await all(db,'SELECT v.verdict,u.display_name,u.id AS user_id FROM study_votes v JOIN users u ON u.id=v.user_id WHERE v.resource_id=? AND v.resource_updated_at=? ORDER BY u.display_name,u.id LIMIT 501',r.id,r.updated_at);
-  return json({replies:rows.slice(0,100).map(proofView),more:rows.length>100,votes:votes.slice(0,500).map(v=>({verdict:v.verdict,name:v.display_name,userId:v.user_id})),votesLimited:votes.length>500});
+  return json({offset,replies:rows.slice(0,100).map(proofView),more:rows.length>100,votes:votes.slice(0,500).map(v=>({verdict:v.verdict,name:v.display_name,userId:v.user_id})),votesLimited:votes.length>500});
  }
  if(path==='community/author'){
   const uid=q('id');
@@ -162,19 +168,36 @@ export async function communityApi(path,{db,user,d,url,h,admin,readNode,topicMet
   return json({ok:true});
  }
  if(path==='community/search'){
-  const query=(q('q')||'').trim();if(query.length<2||query.length>160)fail(400,'יש להזין 2–160 תווים.');
+  const raw=(q('q')||'').trim();if(raw.length<2||raw.length>160)fail(400,'יש להזין 2–160 תווים.');
   const tid=q('topicId')||null;if(tid)await topicMeta(db,tid,fail);
-  const like=s=>"instr(lower("+s+"),lower(?))>0";
-  const scopes=(alias)=>active(alias)+" AND (? IS NULL OR "+alias+".topic_id=?)";
-  const [ns,rs,ps,cs,ss,proofs]=await Promise.all([
-   all(db,"SELECT n.id,n.topic_id,n.kind,json_extract(n.payload,'$.title') AS title,substr(COALESCE(json_extract(n.payload,'$.summary'),json_extract(n.payload,'$.intro'),json_extract(n.payload,'$.title')),1,400) AS excerpt FROM study_nodes n WHERE "+scopes('n')+" AND "+like('n.payload')+" ORDER BY n.rank LIMIT 25",tid,tid,query),
-   all(db,"SELECT r.id,r.topic_id,json_extract(r.payload,'$.title') AS title,json_extract(r.payload,'$.source') AS excerpt FROM study_resources r JOIN study_nodes n ON n.id=r.topic_id WHERE r.kind='evidence' AND r.archived=0 AND "+scopes('n')+" AND "+like('r.payload')+" ORDER BY r.rank LIMIT 25",tid,tid,query),
-   all(db,"SELECT p.id,n.topic_id,p.branch_id,u.display_name AS name,substr(p.thesis,1,300) AS excerpt FROM positions p JOIN study_nodes n ON n.id=p.branch_id JOIN users u ON u.id=p.user_id WHERE p.hidden=0 AND "+scopes('n')+" AND "+like("p.thesis||' '||p.evidence||' '||p.rebuttal||' '||p.sources||' '||u.display_name")+" ORDER BY p.updated_at DESC LIMIT 25",tid,tid,query),
-   all(db,"SELECT c.id,n.topic_id,c.branch_id,u.display_name AS name,substr(c.text,1,300) AS excerpt FROM comments c JOIN study_nodes n ON n.id=c.branch_id JOIN users u ON u.id=c.user_id LEFT JOIN positions p ON p.id=c.target_id WHERE "+commentVisible('c','p')+" AND "+scopes('n')+" AND "+like("c.text||' '||u.display_name")+" ORDER BY c.created_at DESC LIMIT 25",tid,tid,query),
-   all(db,"SELECT s.id,n.topic_id,u.display_name AS name,substr(s.body,1,300) AS excerpt FROM study_summaries s JOIN study_nodes n ON n.id=s.topic_id JOIN users u ON u.id=s.user_id WHERE s.hidden=0 AND "+scopes('n')+" AND "+like("s.body||' '||u.display_name")+" ORDER BY s.updated_at DESC LIMIT 25",tid,tid,query),
-   all(db,"SELECT pp.id,pn.topic_id,pp.branch_id,pp.resource_id,u.display_name AS name,substr(pp.body,1,300) AS excerpt FROM study_proof_posts pp JOIN study_resources pr ON pr.id=pp.resource_id JOIN study_nodes pn ON pn.id=pp.branch_id JOIN users u ON u.id=pp.user_id WHERE "+proofVisible('pp','pr','pn')+" AND (? IS NULL OR pn.topic_id=?) AND "+like("pp.body||' '||pp.quotation||' '||u.display_name")+" ORDER BY pp.updated_at DESC LIMIT 25",tid,tid,query)
+  const uid=q('userId')||null;if(uid&&!bounded(uid,80))fail(400,'מזהה כותב אינו תקין.');
+  const since=q('since')||null;if(since&&!/^\d{4}-\d{2}-\d{2}$/.test(since))fail(400,'תאריך אינו תקין.');
+  const type=q('type')||'all',types=['node','resource','position','comment','summary','proof'];
+  if(type!=='all'&&!types.includes(type))fail(400,'סוג חיפוש אינו תקין.');
+  const offset=Number(q('offset')||0);if(!Number.isSafeInteger(offset)||offset<0||offset>1000000)fail(400,'ערך לא תקין.');
+  const normalize=v=>v.toLowerCase().replace(/["'״׳]/g,'').replace(/\s+/g,' ').trim();
+  const groups=[['רת','רבנו תם','רבינו תם'],['צאהכ','צאת הכוכבים','צהכ'],['ביהש','בהש','בין השמשות'],['שו"ע','שוע','שולחן ערוך','שלחן ערוך'],['רמבם','רבי משה בן מימון'],['רשי','רבי שלמה יצחקי'],['מ"ב','מב','משנה ברורה']];
+  const query=normalize(raw);if(!query)fail(400,'יש להזין תוכן לחיפוש.');
+  const aliases=groups.find(g=>g.map(normalize).includes(query))?.map(normalize)||[query];
+  const terms=[...new Set(aliases)];
+  // Search the text, not identifiers or escaped JSON. Normalize Hebrew quotation marks.
+  const normalized=expr=>"replace(replace(replace(replace(lower("+expr+"),char(34),''),char(39),''),'״',''),'׳','')";
+  const match=expr=>"("+terms.map(v=>v.length<=3&&terms.length>1?"instr(' '||replace(replace(replace(replace("+normalized(expr)+",'.',' '),',',' '),':',' '),')',' ')||' ', ' '||?||' ')>0":"instr("+normalized(expr)+",?)>0").join(' OR ')+")";
+  const scope=n=>active(n)+" AND (? IS NULL OR "+n+".topic_id=?)";
+  const filter=(owner,date)=>" AND (? IS NULL OR "+owner+"=?) AND (? IS NULL OR "+date+">=?)";
+  const run=(kind,sql,args)=>type==='all'||type===kind?all(db,sql,...args,26,offset).then(rows=>({kind,rows})):Promise.resolve({kind,rows:[]});
+  const f=[uid,uid,since,since],t=[tid,tid];
+  const nodeText="COALESCE(json_extract(n.payload,'$.title'),'')||' '||COALESCE(json_extract(n.payload,'$.intro'),'')||' '||COALESCE(json_extract(n.payload,'$.summary'),'')||' '||COALESCE(json_extract(n.payload,'$.arguments'),'')||' '||COALESCE(json_extract(n.payload,'$.references'),'')||' '||COALESCE(json_extract(n.payload,'$.questions'),'')";
+  const resText="COALESCE(json_extract(r.payload,'$.title'),'')||' '||COALESCE(json_extract(r.payload,'$.source'),'')||' '||COALESCE(json_extract(r.payload,'$.claim'),'')||' '||COALESCE(json_extract(r.payload,'$.reply'),'')||' '||COALESCE(json_extract(r.payload,'$.quotation'),'')||' '||COALESCE(json_extract(r.payload,'$.scholar'),'')";
+  const pages=await Promise.all([
+   run('node',"SELECT n.id,n.topic_id,n.kind,n.created_by AS user_id,json_extract(n.payload,'$.title') AS title,substr(COALESCE(json_extract(n.payload,'$.summary'),json_extract(n.payload,'$.intro'),json_extract(n.payload,'$.title')),1,400) AS excerpt FROM study_nodes n WHERE "+scope('n')+filter('n.created_by','n.updated_at')+" AND "+match(nodeText)+" ORDER BY n.rank,n.id LIMIT ? OFFSET ?",[...t,...f,...terms]),
+   run('resource',"SELECT r.id,r.topic_id,r.created_by AS user_id,json_extract(r.payload,'$.title') AS title,json_extract(r.payload,'$.source') AS excerpt FROM study_resources r JOIN study_nodes n ON n.id=r.topic_id WHERE r.kind='evidence' AND r.archived=0 AND "+scope('n')+filter('r.created_by','r.updated_at')+" AND "+match(resText)+" ORDER BY r.rank,r.id LIMIT ? OFFSET ?",[...t,...f,...terms]),
+   run('position',"SELECT p.id,n.topic_id,p.branch_id,p.user_id,u.display_name AS name,substr(p.thesis,1,300) AS excerpt FROM positions p JOIN study_nodes n ON n.id=p.branch_id JOIN users u ON u.id=p.user_id WHERE p.hidden=0 AND "+scope('n')+filter('p.user_id','p.updated_at')+" AND "+match("p.thesis||' '||p.evidence||' '||p.rebuttal||' '||p.sources||' '||u.display_name")+" ORDER BY p.updated_at DESC,p.id LIMIT ? OFFSET ?",[...t,...f,...terms]),
+   run('comment',"SELECT c.id,n.topic_id,c.branch_id,c.user_id,u.display_name AS name,substr(c.text,1,300) AS excerpt FROM comments c JOIN study_nodes n ON n.id=c.branch_id JOIN users u ON u.id=c.user_id LEFT JOIN positions p ON p.id=c.target_id WHERE "+commentVisible('c','p')+" AND "+scope('n')+filter('c.user_id','c.updated_at')+" AND "+match("c.text||' '||c.quotation||' '||u.display_name")+" ORDER BY c.created_at DESC,c.id LIMIT ? OFFSET ?",[...t,...f,...terms]),
+   run('summary',"SELECT s.id,n.topic_id,s.user_id,u.display_name AS name,substr(s.body,1,300) AS excerpt FROM study_summaries s JOIN study_nodes n ON n.id=s.topic_id JOIN users u ON u.id=s.user_id WHERE s.hidden=0 AND "+scope('n')+filter('s.user_id','s.updated_at')+" AND "+match("s.body||' '||u.display_name")+" ORDER BY s.updated_at DESC,s.id LIMIT ? OFFSET ?",[...t,...f,...terms]),
+   run('proof',"SELECT pp.id,pn.topic_id,pp.branch_id,pp.resource_id,pp.user_id,u.display_name AS name,substr(pp.body,1,300) AS excerpt FROM study_proof_posts pp JOIN study_resources pr ON pr.id=pp.resource_id JOIN study_nodes pn ON pn.id=pp.branch_id JOIN users u ON u.id=pp.user_id WHERE "+proofVisible('pp','pr','pn')+" AND (? IS NULL OR pn.topic_id=?)"+filter('pp.user_id','pp.updated_at')+" AND "+match("pp.body||' '||pp.quotation||' '||u.display_name")+" ORDER BY pp.updated_at DESC,pp.id LIMIT ? OFFSET ?",[...t,...f,...terms])
   ]);
-  return json({results:[...ns.map(x=>({...x,type:'node'})),...rs.map(x=>({...x,type:'resource'})),...ps.map(x=>({...x,type:'position'})),...cs.map(x=>({...x,type:'comment'})),...ss.map(x=>({...x,type:'summary'})),...proofs.map(x=>({...x,type:'proof'}))],limited:[ns,rs,ps,cs,ss,proofs].some(x=>x.length===25)});
+  return json({results:pages.flatMap(p=>p.rows.slice(0,25).map(x=>({...x,type:p.kind}))),more:pages.some(p=>p.rows.length>25),limited:pages.some(p=>p.rows.length>25),offset});
  }
  fail(404,'הפעולה לא נמצאה.');
 }

@@ -274,14 +274,33 @@ async function api(req, env) {
   }
   if (path === 'branch') {
     const admin=user?.role==='admin'&&user.status==='approved'&&!!user.email_verified_at, bid=await branchId(url.searchParams.get('id'),db,admin);
-    const positions=await db.prepare('SELECT p.*,u.display_name FROM positions p JOIN users u ON u.id=p.user_id WHERE p.branch_id=? AND (?=1 OR p.hidden=0) ORDER BY p.created_at LIMIT 500').bind(bid,admin?1:0).all();
-    const comments=await db.prepare('SELECT c.*,u.display_name FROM comments c JOIN users u ON u.id=c.user_id LEFT JOIN positions p ON p.id=c.target_id WHERE c.branch_id=? AND (?=1 OR ('+commentVisible('c','p')+')) ORDER BY c.created_at DESC LIMIT 500').bind(bid,admin?1:0).all();
-    const e=await db.prepare('SELECT * FROM editorials WHERE branch_id=?').bind(bid).first();
-    const ps=positions.results.map(positionView),cs=comments.results.reverse().map(c=>({id:c.id,userId:c.user_id,name:c.display_name,targetId:c.target_id,replyTo:c.reply_to,quotation:c.quotation||'',text:c.text,hidden:!!c.hidden,createdAt:c.created_at,updatedAt:c.updated_at||c.created_at}));
+    const page=Number(url.searchParams.get('offset')||0), focus=url.searchParams.get('authorId')||null, commentId=url.searchParams.get('commentId')||null;
+    let commentOffset=Number(url.searchParams.get('commentOffset')||0);
+    if(!Number.isSafeInteger(page)||page<0||page>1000000||!Number.isSafeInteger(commentOffset)||commentOffset<0||commentOffset>1000000||[focus,commentId].some(v=>v&&v.length>80))fail(400,'ערך לא תקין.');
+    const authorSelect="WITH authors AS (SELECT p.user_id FROM positions p WHERE p.branch_id=? AND (?=1 OR p.hidden=0) UNION SELECT c.user_id FROM comments c LEFT JOIN positions p ON p.id=c.target_id WHERE c.branch_id=? AND (?=1 OR ("+commentVisible('c','p')+"))) SELECT a.user_id FROM authors a JOIN users u ON u.id=a.user_id WHERE (? IS NULL OR a.user_id=?) ORDER BY u.display_name,a.user_id LIMIT 31 OFFSET ?";
+    const authorRows=await db.prepare(authorSelect).bind(bid,admin?1:0,bid,admin?1:0,focus,focus,page).all();
+    const authors=authorRows.results.slice(0,30).map(x=>x.user_id);
+    const filters=authors.length?' AND %s.user_id IN ('+authors.map(()=>'?').join(',')+')':' AND 1=0';
+    const pfilter=filters.replace('%s','p'),cfilter=filters.replace('%s','c');
+    const visible="(?=1 OR ("+commentVisible('c','p')+"))";
+    if(commentId&&focus){
+      const exact=await db.prepare('SELECT c.created_at,c.id FROM comments c LEFT JOIN positions p ON p.id=c.target_id WHERE c.branch_id=? AND c.id=? AND c.user_id=? AND '+visible).bind(bid,commentId,focus,admin?1:0).first();
+      if(exact){
+        const before=await db.prepare('SELECT COUNT(*) AS count FROM comments c LEFT JOIN positions p ON p.id=c.target_id WHERE c.branch_id=? AND c.user_id=? AND '+visible+' AND (c.created_at<? OR (c.created_at=? AND c.id<?))').bind(bid,focus,admin?1:0,exact.created_at,exact.created_at,exact.id).first();
+        commentOffset=Math.floor(before.count/500)*500;
+      }
+    }
+    const [positions,comments,e,mine]=await Promise.all([
+      db.prepare('SELECT p.*,u.display_name FROM positions p JOIN users u ON u.id=p.user_id WHERE p.branch_id=? AND (?=1 OR p.hidden=0)'+pfilter+' ORDER BY p.created_at,p.id').bind(bid,admin?1:0,...authors).all(),
+      db.prepare('SELECT c.*,u.display_name FROM comments c JOIN users u ON u.id=c.user_id LEFT JOIN positions p ON p.id=c.target_id WHERE c.branch_id=? AND '+visible+cfilter+' ORDER BY c.created_at,c.id LIMIT 501 OFFSET ?').bind(bid,admin?1:0,...authors,commentOffset).all(),
+      db.prepare('SELECT * FROM editorials WHERE branch_id=?').bind(bid).first(),
+      user?db.prepare('SELECT p.*,u.display_name FROM positions p JOIN users u ON u.id=p.user_id WHERE p.branch_id=? AND p.user_id=?').bind(bid,user.id).first():null
+    ]);
+    const ps=positions.results.map(positionView),cs=comments.results.slice(0,500).map(c=>({id:c.id,userId:c.user_id,name:c.display_name,targetId:c.target_id,replyTo:c.reply_to,quotation:c.quotation||'',text:c.text,hidden:!!c.hidden,createdAt:c.created_at,updatedAt:c.updated_at||c.created_at}));
     const byAuthor=new Map();
     for(const p of ps)byAuthor.set(p.userId,{userId:p.userId,name:p.name,position:p,replies:[]});
     for(const c of cs){if(!byAuthor.has(c.userId))byAuthor.set(c.userId,{userId:c.userId,name:c.name,position:null,replies:[]});byAuthor.get(c.userId).replies.push(c)}
-    return json({positions:ps,comments:cs,messages:[...byAuthor.values()],editorial:e?{summary:e.summary,agreements:JSON.parse(e.agreements),questions:JSON.parse(e.questions),status:e.status}:null});
+    return json({positions:ps,comments:cs,messages:[...byAuthor.values()],mine:mine?positionView(mine):null,moreAuthors:authorRows.results.length>30,moreComments:comments.results.length>500,offset:page,commentOffset,authorId:focus,editorial:e?{summary:e.summary,agreements:JSON.parse(e.agreements),questions:JSON.parse(e.questions),status:e.status}:null});
   }
   if (path === 'position') {
     requireUser(user,false,true);

@@ -155,10 +155,12 @@ export async function studyApi(path,{db,user,d,url,env,h}) {
   return json({ok:true,id:rid});
  }
  if(path==='study/summaries'){
-  const t=await getTopic(),offset=safeNumber(q('offset')??0,0,0,1000000);
+  const t=await getTopic();let offset=safeNumber(q('offset')??0,0,0,1000000);
+  const focus=q('focus');
+  if(focus){const found=await first(db,"SELECT * FROM study_summaries WHERE topic_id=? AND id=? AND (?=1 OR hidden=0)",t.id,focus,admin?1:0);if(!found)fail(404,'התמצית אינה גלויה.');const earlier=await first(db,"SELECT COUNT(*) AS count FROM study_summaries WHERE topic_id=? AND (?=1 OR hidden=0) AND (created_at<? OR (created_at=? AND id<?))",t.id,admin?1:0,found.created_at,found.created_at,found.id);offset=Math.floor(earlier.count/100)*100}
   const rows=await all(db,'SELECT s.*,u.display_name FROM study_summaries s JOIN users u ON u.id=s.user_id WHERE s.topic_id=? AND (?=1 OR s.hidden=0) ORDER BY s.created_at,s.id LIMIT 101 OFFSET ?',t.id,admin?1:0,offset);
   const mine=user?await first(db,'SELECT s.*,u.display_name FROM study_summaries s JOIN users u ON u.id=s.user_id WHERE s.topic_id=? AND s.user_id=?',t.id,user.id):null;
-  return json({summaries:rows.slice(0,100).map(summaryView),mine:mine?summaryView(mine):null,more:rows.length>100});
+  return json({offset,summaries:rows.slice(0,100).map(summaryView),mine:mine?summaryView(mine):null,more:rows.length>100});
  }
  if(path==='study/summary'){
   requireUser(user,false,true);
