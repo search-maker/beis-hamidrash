@@ -7,9 +7,9 @@ const {mf,mails}=await createFixture();
 const base=(await mf.ready).origin;
 const catalog=JSON.parse(readFileSync('src/catalog.json','utf8'));
 const bid=Object.keys(catalog.branches)[0],tid=catalog.branches[bid].topicId;
-const browser=await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_PATH||'/usr/bin/chromium',args:['--no-sandbox']});
+const browser=await chromium.launch({headless:true,...(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:{}),args:['--no-sandbox']});
 const errors=[];
-const track=p=>{p.on('pageerror',e=>errors.push(e.message));p.on('console',m=>{if(m.type()==='error')errors.push(m.text());});};
+const track=p=>{p.on('pageerror',e=>{errors.push(e.message);console.error('Browser exception:',e.message)});p.on('console',m=>{if(m.type()==='error'){errors.push(m.text());console.error('Browser console:',m.text())}});};
 const owner=await (await browser.newContext({viewport:{width:1440,height:1000}})).newPage();track(owner);
 const member=await (await browser.newContext({viewport:{width:390,height:844}})).newPage();track(member);
 const pass='UI-test-password-12345',memberHandle='ui-member';
@@ -59,6 +59,30 @@ try{
  await expect(member.locator('.post.mine')).toContainText('עמדה שנכתבה לאחר אישור המנהל');
  await member.locator('#commentForm [name=text]').fill('תגובה מממשק הטלפון');await member.locator('#commentForm [type=submit]').click();await expect(member.locator('.comment').last()).toContainText('תגובה מממשק הטלפון');
  assert.equal(await member.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+ // The new comparison and summaries use live data, not sample accounts.
+ await member.locator('#studySummaryLink').click();await member.locator('#studyWrite').click();
+ await member.locator('#studySummaryForm [name=body]').fill('תמצית המשתתף');
+ await member.locator('#studySummaryForm [type=submit]').click();
+ await expect(member.locator('#summaryCards')).toContainText('תמצית המשתתף');await member.locator('#close').click();
+ await owner.locator('#refresh').click();await expect(owner.locator('#main')).toContainText('עמדה שנכתבה לאחר אישור המנהל');
+ await owner.locator('#studyCompare').click();
+ await owner.locator('#studyCompareForm [name=users]').nth(0).check();
+ await owner.locator('#studyCompareForm [name=users]').nth(1).check();
+ await owner.locator('#studyCompareForm [type=submit]').click();
+ await expect(owner.locator('#studyCompareResult')).toContainText('עמדה מעודכנת מתוך ממשק האתר');
+ await expect(owner.locator('#studyCompareResult')).toContainText('עמדה שנכתבה לאחר אישור המנהל');
+ await expect(owner.locator('#studyCompareResult')).toContainText('תמצית המשתתף');await owner.locator('#close').click();
+ await member.locator('#studyWatch').click();
+ await member.locator('#studyWatchForm [name=level]').selectOption('2');
+ await member.locator('#studyWatchForm [type=submit]').click();
+ await member.locator('#studyWatch').click();await expect(member.locator('#studyWatchForm [name=level]')).toHaveValue('2');await member.locator('#close').click();
+ await member.locator('.comment [data-study-edit]').click();
+ await member.locator('#studyItemForm [name=text]').fill('תגובה מתוקנת מהטלפון');
+ await member.locator('#studyItemForm [type=submit]').click();
+ await expect(member.locator('.comment').last()).toContainText('תגובה מתוקנת מהטלפון');
+ await member.locator('.comment [data-study-history]').click();
+ await expect(member.locator('#modalTitle')).toHaveText('היסטוריית גרסאות');await member.locator('#close').click();
+
  await owner.locator('#account').click();await owner.locator('#adminOpen').click();await owner.locator('#adminFilter').selectOption('all');
  await owner.locator('#adminUsers .adminitem').filter({hasText:memberHandle}).getByRole('button',{name:'מינוי למנהל',exact:true}).click();
  await owner.locator('#roleForm [name=currentPassword]').fill(pass);await owner.locator('#roleForm [type=submit]').click();
@@ -77,4 +101,4 @@ try{
  await owner.locator('#close').click();mkdirSync('test-results',{recursive:true});await owner.screenshot({path:'test-results/desktop.png',fullPage:true});await member.screenshot({path:'test-results/mobile.png',fullPage:true});
  assert.deepEqual(errors,[]);
  console.log('UI passed: registration and email verification, approval emails, additional admin appointment, content and history, mobile layout, email password reset. No real messages sent.');
-}finally{await browser.close();await mf.dispose();}
+}catch(e){mkdirSync('test-results',{recursive:true});for(const [label,p] of [['owner',owner],['member',member]]){try{console.log(label,'URL:',p.url(),'modal:',await p.locator('#modalTitle').textContent(),'notice:',await p.locator('#systemNotice').textContent());await p.screenshot({path:'test-results/'+label+'-failure.png',fullPage:true})}catch{}}throw e}finally{await browser.close();await mf.dispose();}
