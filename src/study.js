@@ -1,10 +1,11 @@
 import { checkMail } from './mail.js';
+import legacyDemo from './legacy-demo.json';
 import { mergeRoutes, mergeApi } from './merge.js';
 import { communityRoutes, communityApi, proofVisible, proofView, commentVisible } from './community.js';
 
 export const studyRoutes = {
  ...communityRoutes,...mergeRoutes,
- 'study/tree':'GET','study/structure':'PUT','study/resource':'PUT','study/compare':'GET','study/summaries':'GET',
+ 'study/tree':'GET','study/directory':'GET','study/structure':'PUT','study/resource':'PUT','study/compare':'GET','study/summaries':'GET',
  'study/summary':'PUT','study/edit':'PUT','study/history':'GET','study/restore-version':'PUT','study/activity':'GET',
  'study/watches':'GET','study/watch':'PUT','study/inbox':'GET','study/read':'POST','study/progress':'GET','study/visit':'POST','study/report':'POST','study/reports':'GET','study/report-review':'PUT'
 };
@@ -50,13 +51,30 @@ export async function studyApi(path,{db,user,d,url,env,h}) {
   if(value.some(x=>!allowed.has(x)))fail(400,'יש לבחור פרקים וענפים השייכים לסוגיה.');
   return JSON.stringify([...new Set(value)]);
  };
- if(path==='study/tree'){
-  const full=q('all')==='1';
+ if(path==='study/directory'){
+  const full=q('all')==='1',offset=Number(q('offset')||0);
   if(full)requireUser(user,true,true);
-  const nodes=await all(db,'SELECT n.*,u.display_name AS creator FROM study_nodes n LEFT JOIN users u ON u.id=n.created_by'+(full?'':' WHERE '+active('n'))+' ORDER BY rank,id');
-  const resources=await all(db,'SELECT r.*,u.display_name AS creator FROM study_resources r JOIN study_nodes n ON n.id=r.topic_id LEFT JOIN users u ON u.id=r.created_by'+(full?'':' WHERE r.archived=0 AND '+active('n'))+' ORDER BY r.rank,r.id');
-  const merges=await all(db,'SELECT m.source_id AS sourceId,m.target_id AS targetId,m.topic_id AS topicId FROM study_branch_merges m JOIN study_nodes n ON n.id=m.target_id'+(full?'':' WHERE '+active('n')));
-  return json({merges,nodes:nodes.map(nodeView),resources:resources.map(r=>({id:r.id,topicId:r.topic_id,kind:r.kind,payload:JSON.parse(r.payload),rank:r.rank,archived:!!r.archived,updatedAt:r.updated_at,creatorId:r.created_by||null,creator:r.creator||null}))});
+  if(!Number.isSafeInteger(offset)||offset<0||offset>1000000)fail(400,'ערך לא תקין.');
+  const rows=await all(db,"SELECT n.id,n.rank,n.archived,n.updated_at,n.created_by,u.display_name AS creator,json_extract(n.payload,'$.title') AS title,substr(COALESCE(json_extract(n.payload,'$.intro'),''),1,201) AS intro,(SELECT COUNT(*) FROM study_nodes x WHERE x.topic_id=n.id AND x.kind='chapter' AND "+active('x')+") AS chapters_count,(SELECT COUNT(*) FROM study_nodes x WHERE x.topic_id=n.id AND x.kind='branch' AND "+active('x')+") AS branches_count FROM study_nodes n LEFT JOIN users u ON u.id=n.created_by WHERE n.kind='topic' "+(full?'':'AND n.archived=0')+" ORDER BY n.rank,n.id LIMIT 101 OFFSET ?",offset);
+  return json({topics:rows.slice(0,100).map(r=>({id:r.id,kind:'topic',topicId:r.id,parentId:null,rank:r.rank,archived:!!r.archived,updatedAt:r.updated_at,creatorId:r.created_by,creator:r.creator,payload:{title:r.title,intro:r.intro},chaptersCount:r.chapters_count,branchesCount:r.branches_count,hasDemo:!!legacyDemo[r.id]})),more:rows.length>100});
+ }
+ if(path==='study/tree'){
+  const full=q('all')==='1',scope=q('topicId')||null,paged=q('offset')!==null,offset=Number(q('offset')||0),page=60;
+  if(full)requireUser(user,true,true);
+  if(scope)await topicMeta(db,scope,fail,full);
+  if(!Number.isSafeInteger(offset)||offset<0||offset>1000000)fail(400,'ערך לא תקין.');
+  const scoped=(alias)=>" WHERE (? IS NULL OR "+alias+".topic_id=?)";
+  const args=[scope,scope],lim=paged?' LIMIT '+(page+1)+' OFFSET ?':'',params=paged?[...args,offset]:args;
+  const [nodes,resources,merges,version,demoNode]=await Promise.all([
+   all(db,'SELECT n.*,u.display_name AS creator FROM study_nodes n LEFT JOIN users u ON u.id=n.created_by'+scoped('n')+(full?'':' AND '+active('n'))+' ORDER BY n.rank,n.id'+lim,...params),
+   all(db,'SELECT r.*,u.display_name AS creator FROM study_resources r JOIN study_nodes n ON n.id=r.topic_id LEFT JOIN users u ON u.id=r.created_by'+scoped('r')+(full?'':' AND r.archived=0 AND '+active('n'))+' ORDER BY r.rank,r.id'+lim,...params),
+   all(db,'SELECT m.source_id AS sourceId,m.target_id AS targetId,m.topic_id AS topicId FROM study_branch_merges m JOIN study_nodes n ON n.id=m.target_id'+scoped('m')+(full?'':' AND '+active('n'))+' ORDER BY m.source_id'+lim,...params),
+   first(db,"SELECT MAX(v) AS revision FROM (SELECT MAX(updated_at) AS v FROM study_nodes WHERE (? IS NULL OR topic_id=?) UNION ALL SELECT MAX(updated_at) AS v FROM study_resources WHERE (? IS NULL OR topic_id=?))",...args,...args),
+   (!scope||scope==='tekhelet')?first(db,"SELECT payload,archived FROM study_nodes WHERE id='tekhelet'"):Promise.resolve(null)
+  ]);
+  const slice=rows=>paged?rows.slice(0,page):rows;
+  const hasDemo=!!demoNode&&!demoNode.archived&&!JSON.parse(demoNode.payload).hideDemo;
+  return json({revision:version.revision,more:paged&&[nodes,resources,merges].some(x=>x.length>page),merges:slice(merges),nodes:slice(nodes).map(n=>({...nodeView(n),...(n.kind==='branch'&&hasDemo&&!n.archived&&legacyDemo[n.topic_id]?.[n.id]?{demo:legacyDemo[n.topic_id][n.id]}:{})})),resources:slice(resources).map(r=>({id:r.id,topicId:r.topic_id,kind:r.kind,payload:JSON.parse(r.payload),rank:r.rank,archived:!!r.archived,updatedAt:r.updated_at,creatorId:r.created_by||null,creator:r.creator||null}))});
  }
  if(path==='study/structure'){
   requireUser(user,false,true);

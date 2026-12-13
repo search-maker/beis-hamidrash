@@ -819,3 +819,16 @@ test('Branch consolidation preserves IDs, source text, references, votes and rej
  assert.equal((await author.call('position','PUT',position({branchId:second.data.id,thesis:'עמדה נוספת'}))).status,200);
  const conflict=await owner.call('study/merge-preview?sourceId='+second.data.id+'&targetId='+targetId);assert.equal(conflict.status,200);assert.equal(conflict.data.canMerge,false);assert.deepEqual(conflict.data.conflicts,['merge-author']);
 });
+
+
+test('The public directory and topic-scoped pages preserve the complete catalog without shipping it in HTML',async t=>{
+ const {mf}=await instance();t.after(()=>mf.dispose());const visitor=client(mf,'192.0.2.180');
+ const directory=await visitor.call('study/directory?offset=0');assert.equal(directory.status,200);assert.equal(directory.data.topics.length,2);
+ const t1=directory.data.topics.find(x=>x.id==='bein-hashmashot');assert.equal(t1.branchesCount,118);assert.equal(t1.chaptersCount,10);
+ assert(!JSON.stringify(directory.data).includes('references'));assert.equal((await visitor.call('study/directory?all=1')).status,401);
+ const ids=[],resources=[];let offset=0;
+ for(;;){const r=await visitor.call('study/tree?topicId=bein-hashmashot&offset='+offset);assert.equal(r.status,200);assert(r.data.nodes.length<=60);assert(r.data.nodes.every(n=>n.topicId===t1.id));ids.push(...r.data.nodes.map(n=>n.id));resources.push(...r.data.resources.map(x=>x.id));if(!r.data.more)break;offset+=60}
+ assert.equal(ids.length,129);assert.equal(new Set(ids).size,129);assert.equal(new Set(resources).size,56);
+ const html=await mf.dispatchFetch('https://example.test/');assert((await html.text()).length<100000);
+ const demo=await visitor.call('study/tree?topicId=tekhelet&offset=0');assert(demo.data.nodes.some(n=>n.demo?.posts?.length));
+});
