@@ -281,6 +281,22 @@ test('Study platform: structure, history, comparison, summaries and watches pres
   assert.equal(made.status,200);assert.equal((await visitor.call('branch?id='+made.data.id)).status,200);
   assert.equal((await a.call('position','PUT',position({branchId:made.data.id}))).status,200);
  });
+ await t.test('Source cards are editable and archived reversibly, with version history',async()=>{
+  const rr=(await visitor.call('study/tree')).data.resources;
+  const ev=rr.find(x=>x.kind==='evidence'&&x.topicId===tid);
+  assert(ev);
+  const body={id:ev.id,topicId:tid,kind:'evidence',rank:ev.rank,archived:false,payload:{...ev.payload,claim:'ראיה מתוקנת'},expectedUpdatedAt:ev.updatedAt};
+  assert.equal((await a.call('study/resource','PUT',body)).status,403);
+  assert.equal((await owner.call('study/resource','PUT',body)).status,200);
+  assert.equal((await owner.call('study/resource','PUT',body)).status,409);
+  assert.equal((await visitor.call('study/history?type=resource&id='+encodeURIComponent(ev.id))).data.versions[0].after.payload.claim,'ראיה מתוקנת');
+  const edited=(await owner.call('study/tree?all=1')).data.resources.find(x=>x.id===ev.id);
+  assert.equal((await owner.call('study/resource','PUT',{...body,payload:edited.payload,archived:true,expectedUpdatedAt:edited.updatedAt})).status,200);
+  assert(!(await visitor.call('study/tree')).data.resources.some(x=>x.id===ev.id));
+  assert.equal((await visitor.call('study/history?type=resource&id='+encodeURIComponent(ev.id))).status,404);
+  const hidden=(await owner.call('study/tree?all=1')).data.resources.find(x=>x.id===ev.id);
+  assert.equal((await owner.call('study/resource','PUT',{...body,payload:hidden.payload,expectedUpdatedAt:hidden.updatedAt})).status,200);
+ });
  let ap,bp,comment;
  await t.test('Posts, direct replies, summaries and comparison',async()=>{
   assert.equal((await a.call('study/watch','PUT',{topicId:tid,level:1,email:false})).status,200);

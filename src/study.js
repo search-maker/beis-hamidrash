@@ -1,14 +1,14 @@
 import { checkMail } from './mail.js';
 
 export const studyRoutes = {
- 'study/tree':'GET','study/structure':'PUT','study/compare':'GET','study/summaries':'GET',
+ 'study/tree':'GET','study/structure':'PUT','study/resource':'PUT','study/compare':'GET','study/summaries':'GET',
  'study/summary':'PUT','study/edit':'PUT','study/history':'GET','study/activity':'GET',
  'study/watches':'GET','study/watch':'PUT','study/inbox':'GET','study/read':'POST'
 };
 const all=(db,s,...a)=>db.prepare(s).bind(...a).all().then(r=>r.results);
 const first=(db,s,...a)=>db.prepare(s).bind(...a).first();
 const active=n=>n+".archived=0 AND NOT EXISTS(SELECT 1 FROM study_nodes anc WHERE anc.id IN ("+n+".parent_id,"+n+".topic_id) AND anc.archived=1)";
-const publicEvent="("+active("n")+") AND (e.entity_type NOT IN ('position','comment','summary') OR (e.entity_type='position' AND EXISTS(SELECT 1 FROM positions p WHERE p.id=e.entity_id AND p.hidden=0)) OR (e.entity_type='summary' AND EXISTS(SELECT 1 FROM study_summaries s WHERE s.id=e.entity_id AND s.hidden=0)) OR (e.entity_type='comment' AND EXISTS(SELECT 1 FROM comments c LEFT JOIN positions p ON p.id=c.target_id WHERE c.id=e.entity_id AND c.hidden=0 AND (c.target_id IS NULL OR p.hidden=0))))";
+const publicEvent="("+active("n")+") AND (e.entity_type<>\'resource\' OR EXISTS(SELECT 1 FROM study_resources r WHERE r.id=e.entity_id AND r.archived=0)) AND (e.entity_type NOT IN ('position','comment','summary') OR (e.entity_type='position' AND EXISTS(SELECT 1 FROM positions p WHERE p.id=e.entity_id AND p.hidden=0)) OR (e.entity_type='summary' AND EXISTS(SELECT 1 FROM study_summaries s WHERE s.id=e.entity_id AND s.hidden=0)) OR (e.entity_type='comment' AND EXISTS(SELECT 1 FROM comments c LEFT JOIN positions p ON p.id=c.target_id WHERE c.id=e.entity_id AND c.hidden=0 AND (c.target_id IS NULL OR p.hidden=0))))";
 const qualifying="(w.level=3 OR (w.level=2 AND e.action IN ('create','restore')) OR (w.level>=1 AND (e.target_user_id=w.user_id OR e.author_id=w.user_id)))";
 const eventVisible="(("+publicEvent+") OR (("+active("n")+") AND e.author_id=w.user_id))";
 const eventSelect="SELECT e.id,e.node_id,e.topic_id,e.entity_type,e.entity_id,e.action,e.created_at,actor.display_name AS actor,n.kind,n.payload FROM study_events e JOIN study_nodes n ON n.id=e.node_id LEFT JOIN users actor ON actor.id=e.actor_id ";
@@ -48,7 +48,9 @@ export async function studyApi(path,{db,user,d,url,env,h}) {
  if(path==='study/tree'){
   const full=q('all')==='1';
   if(full)requireUser(user,true,true);
-  return json({nodes:(await all(db,'SELECT n.* FROM study_nodes n'+(full?'':' WHERE '+active('n'))+' ORDER BY rank,id')).map(nodeView)});
+  const nodes=await all(db,'SELECT n.* FROM study_nodes n'+(full?'':' WHERE '+active('n'))+' ORDER BY rank,id');
+  const resources=await all(db,'SELECT r.* FROM study_resources r JOIN study_nodes n ON n.id=r.topic_id'+(full?'':' WHERE r.archived=0 AND '+active('n'))+' ORDER BY r.rank,r.id');
+  return json({nodes:nodes.map(nodeView),resources:resources.map(r=>({id:r.id,topicId:r.topic_id,kind:r.kind,payload:JSON.parse(r.payload),rank:r.rank,archived:!!r.archived,updatedAt:r.updated_at}))});
  }
  if(path==='study/structure'){
   requireUser(user,true,true);
@@ -64,7 +66,7 @@ export async function studyApi(path,{db,user,d,url,env,h}) {
   if(!p||typeof p!=='object'||Array.isArray(p))fail(400,'חסר תוכן.');
   const old=existing?JSON.parse(existing.payload):{};
   const payload={...old,title:text(p,'title',200,true)};
-  if(kind==='topic')payload.intro=text(p,'intro',12000);
+  if(kind==='topic'){payload.intro=text(p,'intro',12000);payload.hideDemo=!!p.hideDemo}
   if(kind==='chapter')payload.secondary=!!p.secondary;
   if(kind==='branch'){
    Object.assign(payload,{shortTitle:text(p,'shortTitle',200,true),subtitle:text(p,'subtitle',2000),summary:text(p,'summary',8000,true),editorNote:text(p,'editorNote',8000),status:choice(p.status,['open','disputed','agreed']),agreements:list(p,'agreements',8000),questions:list(p,'questions',8000)});
@@ -88,6 +90,45 @@ export async function studyApi(path,{db,user,d,url,env,h}) {
    await db.prepare('INSERT INTO study_nodes(id,kind,parent_id,topic_id,rank,payload,updated_at,edited_by) VALUES(?,?,?,?,?,?,?,?)').bind(nid,kind,parent?.id||null,tid,d.rank,packed,stamp(),user.id).run();
   }
   return json({ok:true,id:nid});
+ }
+ if(path==='study/resource'){
+  requireUser(user,true,true);
+  const old=d.id?await first(db,'SELECT * FROM study_resources WHERE id=?',text(d,'id',160,true)):null;
+  if(d.id&&!old)fail(404,'הפריט לא נמצא.');
+  const t=await topicMeta(db,old?.topic_id||d.topicId,fail,true);
+  const kind=old?.kind||choice(d.kind,['evidence','comparison']);
+  if(!Number.isInteger(d.rank)||d.rank<0||d.rank>100000||typeof d.archived!=='boolean')fail(400,'סדר או מצב פרסום לא תקין.');
+  const p=d.payload;
+  if(!p||typeof p!=='object'||Array.isArray(p))fail(400,'חסר תוכן.');
+  const branchIds=new Set((await all(db,"SELECT id FROM study_nodes WHERE topic_id=? AND kind='branch'",t.id)).map(x=>x.id));
+  const refs=(value,max=100)=>{
+   if(!Array.isArray(value)||value.length>max||value.some(x=>typeof x!=='string'||!branchIds.has(x)))fail(400,'ההפניות חייבות להיות לענפים בסוגיה זו.');
+   return [...new Set(value)];
+  };
+  const previous=old?JSON.parse(old.payload):{};
+  let payload;
+  if(kind==='evidence'){
+   payload={id:previous.id||'ev-'+id(),title:text(p,'title',300,true),category:text(p,'category',200,true),source:text(p,'source',8000,true),claim:text(p,'claim',12000,true),reply:text(p,'reply',12000),state:text(p,'state',2000),branches:refs(p.branches||[])};
+  } else {
+   if(t.id!=='bein-hashmashot')fail(400,'מפת השיטות הנוכחית שייכת לסוגיית בין השמשות.');
+   if(!Array.isArray(p.rows)||!p.rows.length||p.rows.length>20)fail(400,'מפת השיטות אינה תקינה.');
+   payload={intro:text(p,'intro',12000),note:text(p,'note',8000),cross:refs(p.cross||[]),rows:p.rows.map((r,i)=>{
+    if(!r||typeof r!=='object'||!Array.isArray(r.cells)||r.cells.length>20||!branchIds.has(r.core))fail(400,'שורה או קישור במפה אינם תקינים.');
+    return {key:'method-'+i,model:text(r,'model',200,true),explain:text(r,'explain',8000),question:text(r,'question',8000),core:r.core,cells:r.cells.map(c=>{if(!c||!branchIds.has(c.id))fail(400,'ענף במפה אינו תקין.');return {id:c.id,label:text(c,'label',200,true)}})};
+   })};
+  }
+  const packed=JSON.stringify(payload);
+  if(new TextEncoder().encode(packed).length>55000)fail(413,'התוכן גדול מדי.');
+  const rid=old?.id||t.id+':'+(kind==='evidence'?payload.id:'comparison');
+  if(old){
+   const r=await db.prepare('UPDATE study_resources SET payload=?,rank=?,archived=?,updated_at=?,edited_by=? WHERE id=? AND updated_at=?').bind(packed,d.rank,d.archived?1:0,stamp(old.updated_at),user.id,rid,d.expectedUpdatedAt||'').run();
+   if(!r.meta.changes)fail(409,'הפריט השתנה. רעננו לפני שמירה.');
+  }else{
+   if(d.archived)fail(400,'יש ליצור פריט גלוי תחילה.');
+   try{await db.prepare('INSERT INTO study_resources(id,topic_id,kind,payload,rank,updated_at,edited_by) VALUES(?,?,?,?,?,?,?)').bind(rid,t.id,kind,packed,d.rank,stamp(),user.id).run()}
+   catch(e){if(/UNIQUE constraint/i.test(e.message))fail(409,'כבר קיימת מפת שיטות. יש לערוך את הקיימת.');throw e}
+  }
+  return json({ok:true,id:rid});
  }
  if(path==='study/summaries'){
   const t=await getTopic(),offset=safeNumber(q('offset')??0,0,0,1000000);
@@ -155,8 +196,9 @@ export async function studyApi(path,{db,user,d,url,env,h}) {
   return json({ok:true});
  }
  if(path==='study/history'){
-  const type=choice(q('type'),['position','comment','summary','editorial','node']),eid=q('id');
-  if(type==='node'||type==='editorial')await readNode(db,eid,type==='editorial'?'branch':null,fail,admin);
+  const type=choice(q('type'),['position','comment','summary','editorial','node','resource']),eid=q('id');
+  if(type==='resource'){const item=await first(db,'SELECT * FROM study_resources WHERE id=?',eid);if(!item||(!admin&&item.archived))fail(404,'הפריט לא נמצא.');await topicMeta(db,item.topic_id,fail,admin)}
+  else if(type==='node'||type==='editorial')await readNode(db,eid,type==='editorial'?'branch':null,fail,admin);
   else{
    const item=await first(db,'SELECT * FROM '+entityTables[type]+' WHERE id=?',eid);
    if(!item||(!admin&&item.hidden))fail(404,'הפריט לא נמצא.');
