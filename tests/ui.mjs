@@ -36,8 +36,19 @@ try{
  await expect(owner.locator('.post.mine')).toContainText('עמדת בדיקה מתוך ממשק האתר');
  await expect(owner.locator('.evlocations,.forum-sources')).toHaveCount(0);
  await owner.locator('.post.mine [data-edit]').click();
- await owner.locator('[name=thesis]').fill('עמדה מעודכנת מתוך ממשק האתר');await owner.locator('#posForm [type=submit]').click();
+ await owner.locator('[name=thesis]').fill('עמדה מעודכנת מתוך ממשק האתר — ב״מ עא ע״ב');await owner.locator('#posForm [type=submit]').click();
  await expect(owner.locator('.post.mine')).toContainText('עמדה מעודכנת מתוך ממשק האתר');
+ // Verify a real citation link opens the source reader and displays the allowed Hebrew version.
+ const citation=owner.locator('.post.mine a[data-torah-ref="Bava Metzia.71b"]');
+ await expect(citation).toHaveCount(1);
+ await expect(citation).toHaveText('ב״מ עא ע״ב');
+ await citation.click();
+ await expect(owner.locator('#torahReader')).toBeVisible();
+ await expect(owner.locator('#torahReader .torah-reader-text')).toContainText('לשון מקור לצורך הבדיקה בלבד.');
+ await expect(owner.locator('#torahReader .torah-reader-credit')).toContainText('Public Domain');
+ await owner.locator('#torahReader button').click();
+ await expect(owner.locator('#torahReader')).toBeHidden();
+
  await owner.locator('.post.mine [data-history]').click();await expect(owner.locator('#modalBody')).toContainText('עמדת בדיקה מתוך ממשק האתר');await owner.locator('#close').click();
  await member.goto(base+'/#'+tid+'/'+bid);await member.locator('#account').click();await member.locator('#regAlt').click();
  await member.locator('[name=name]').fill('משתתף הבדיקה');await member.locator('[name=email]').fill('ui-member@example.test');
