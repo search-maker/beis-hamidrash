@@ -6,14 +6,14 @@ import { communityRoutes, communityApi, proofVisible, proofView, commentVisible 
 
 export const studyRoutes = {
  ...communityRoutes,...mergeRoutes,
- 'study/tree':'GET','study/directory':'GET','study/structure':'PUT','study/branch-delete':'POST','study/branch-delete-check':'GET','study/audit':'GET','study/metrics':'GET','study/questions':'GET','study/resource':'PUT','study/compare':'GET','study/summaries':'GET',
+ 'study/tree':'GET','study/directory':'GET','study/structure':'PUT','study/branch-delete':'POST','study/branch-delete-check':'GET','study/audit':'GET','study/metrics':'GET','study/questions':'GET','study/resource-delete':'POST','study/resource-delete-check':'GET','study/editorial-delete':'POST','study/resource':'PUT','study/compare':'GET','study/summaries':'GET',
  'study/summary':'PUT','study/delete':'POST','study/edit':'PUT','study/history':'GET','study/restore-version':'PUT','study/activity':'GET',
  'study/watches':'GET','study/watch':'PUT','study/inbox':'GET','study/read':'POST','study/progress':'GET','study/visit':'POST','study/report':'POST','study/reports':'GET','study/report-review':'PUT'
 };
 const all=(db,s,...a)=>db.prepare(s).bind(...a).all().then(r=>r.results);
 const first=(db,s,...a)=>db.prepare(s).bind(...a).first();
 const active=n=>n+".archived=0 AND NOT EXISTS(SELECT 1 FROM study_nodes anc WHERE anc.id IN ("+n+".parent_id,"+n+".topic_id) AND anc.archived=1)";
-const publicEvent="("+active("n")+") AND (e.entity_type<>'proof' OR EXISTS(SELECT 1 FROM study_proof_posts pp JOIN study_resources pr ON pr.id=pp.resource_id JOIN study_nodes pn ON pn.id=pp.branch_id WHERE pp.id=e.entity_id AND "+proofVisible('pp','pr','pn')+")) AND (e.entity_type<>\'resource\' OR EXISTS(SELECT 1 FROM study_resources r WHERE r.id=e.entity_id AND r.archived=0)) AND (e.entity_type NOT IN ('position','comment','summary') OR (e.entity_type='position' AND EXISTS(SELECT 1 FROM positions p WHERE p.id=e.entity_id AND p.hidden=0)) OR (e.entity_type='summary' AND EXISTS(SELECT 1 FROM study_summaries s WHERE s.id=e.entity_id AND s.hidden=0)) OR (e.entity_type='comment' AND EXISTS(SELECT 1 FROM comments c LEFT JOIN positions p ON p.id=c.target_id WHERE c.id=e.entity_id AND "+commentVisible('c','p')+")))";
+const publicEvent="(e.entity_type<>'editorial' OR EXISTS(SELECT 1 FROM editorials ed WHERE ed.branch_id=e.entity_id)) AND ("+active("n")+") AND (e.entity_type<>'proof' OR EXISTS(SELECT 1 FROM study_proof_posts pp JOIN study_resources pr ON pr.id=pp.resource_id JOIN study_nodes pn ON pn.id=pp.branch_id WHERE pp.id=e.entity_id AND "+proofVisible('pp','pr','pn')+")) AND (e.entity_type<>\'resource\' OR EXISTS(SELECT 1 FROM study_resources r WHERE r.id=e.entity_id AND r.archived=0)) AND (e.entity_type NOT IN ('position','comment','summary') OR (e.entity_type='position' AND EXISTS(SELECT 1 FROM positions p WHERE p.id=e.entity_id AND p.hidden=0)) OR (e.entity_type='summary' AND EXISTS(SELECT 1 FROM study_summaries s WHERE s.id=e.entity_id AND s.hidden=0)) OR (e.entity_type='comment' AND EXISTS(SELECT 1 FROM comments c LEFT JOIN positions p ON p.id=c.target_id WHERE c.id=e.entity_id AND "+commentVisible('c','p')+")))";
 const qualifying="(w.level=3 OR (w.level=2 AND e.action IN ('create','restore')) OR (w.level>=1 AND (e.target_user_id=w.user_id OR e.author_id=w.user_id)))";
 const eventVisible="(("+publicEvent+") OR (("+active("n")+") AND e.author_id=w.user_id))";
 const eventSelect="SELECT e.id,e.node_id,e.topic_id,e.entity_type,e.entity_id,e.action,e.created_at,actor.display_name AS actor,n.kind,n.payload FROM study_events e JOIN study_nodes n ON n.id=e.node_id LEFT JOIN users actor ON actor.id=e.actor_id ";
@@ -164,6 +164,33 @@ export async function studyApi(path,{db,user,d,url,env,h}) {
   }
   return json({ok:true,id:nid});
  }
+ if(path==='study/resource-delete'||path==='study/resource-delete-check'){
+  requireUser(user,false,true);
+  const deleting=path==='study/resource-delete',rid=deleting?d.id:q('id');
+  const r=await first(db,"SELECT * FROM study_resources WHERE id=? AND kind='evidence' AND archived=0",rid);
+  if(!r)fail(404,'הראיה לא נמצאה.');
+  await topicMeta(db,r.topic_id,fail);
+  const guard="NOT EXISTS(SELECT 1 FROM study_proof_posts p WHERE p.resource_id=study_resources.id AND p.user_id<>study_resources.created_by) AND NOT EXISTS(SELECT 1 FROM study_votes v WHERE v.resource_id=study_resources.id AND v.user_id<>study_resources.created_by) AND NOT EXISTS(SELECT 1 FROM study_events e JOIN json_each(study_resources.payload,'$.branches') j ON e.node_id=j.value WHERE e.entity_type='proof' AND e.action='delete' AND COALESCE(e.author_id,e.actor_id,'')<>study_resources.created_by AND (json_extract(e.before_json,'$.resourceId')=study_resources.id OR e.before_json IS NULL))";
+  const eligible=admin||r.created_by===user.id&&!!await first(db,'SELECT id FROM study_resources WHERE id=? AND '+guard,rid);
+  if(!deleting)return json({allowed:eligible,revision:r.updated_at});
+  if(!eligible)fail(403,'אין הרשאה להסיר ראיה זו, או שכבר השתתפו בבירורה אחרים. פנו לגבאי.');
+  const result=await db.prepare('UPDATE study_resources SET archived=1,updated_at=?,edited_by=? WHERE id=? AND archived=0 AND updated_at=? '+(admin?'':' AND created_by=? AND '+guard)).bind(stamp(r.updated_at),user.id,rid,d.expectedUpdatedAt||'',...(admin?[]:[user.id])).run();
+  if(!result.meta.changes)fail(409,'הראיה השתנתה. רעננו לפני הסרה.');
+  return json({ok:true});
+ }
+ if(path==='study/editorial-delete'){
+  requireUser(user,true,true);
+  const n=await readNode(db,d.id,'branch',fail,admin);
+  const row=await first(db,'SELECT * FROM editorials WHERE branch_id=?',n.id);
+  if(!row)fail(404,'אין תקציר ערוך להסרה.');
+  if(row.updated_at!==d.expectedUpdatedAt)fail(409,'התקציר השתנה. רעננו לפני הסרה.');
+  const guard=id(),at=stamp(row.updated_at),snapshot=JSON.stringify({summary:row.summary,agreements:JSON.parse(row.agreements),questions:JSON.parse(row.questions),status:row.status});
+  await db.batch([
+   db.prepare("INSERT INTO study_events(node_id,topic_id,entity_type,entity_id,actor_id,action,before_json,created_at) SELECT ?,?,'editorial',?,?,'delete',?,? WHERE EXISTS(SELECT 1 FROM editorials WHERE branch_id=? AND updated_at=?)").bind(n.id,n.topic_id,n.id,user.id,snapshot,at,n.id,row.updated_at),
+   db.prepare('DELETE FROM editorials WHERE branch_id=? AND updated_at=?').bind(n.id,row.updated_at)
+  ]);
+  return json({ok:true});
+ }
  if(path==='study/resource'){
   requireUser(user,false,true);
   const old=d.id?await first(db,'SELECT * FROM study_resources WHERE id=?',text(d,'id',160,true)):null;
@@ -274,7 +301,7 @@ export async function studyApi(path,{db,user,d,url,env,h}) {
    ops.push(db.prepare("UPDATE study_proof_posts SET ancestry=replace(ancestry,?, '/'),depth=depth-1 WHERE resource_id=? AND instr(ancestry,?)>0").bind('/'+eid+'/',row.resource_id,'/'+eid+'/'));
    ops.push(db.prepare("UPDATE study_proof_posts SET parent_id=?,quotation='' WHERE parent_id=?").bind(row.parent_id||null,eid));
   }
-  ops.push(db.prepare("INSERT INTO study_events(node_id,topic_id,entity_type,entity_id,actor_id,author_id,action,created_at) VALUES(?,?,?,?,?,?,'delete',?)").bind(node.id,node.topic_id,type,eid,user.id,row.user_id,stamp()));
+  ops.push(db.prepare("INSERT INTO study_events(node_id,topic_id,entity_type,entity_id,actor_id,author_id,action,before_json,created_at) VALUES(?,?,?,?,?,?,'delete',?,?)").bind(node.id,node.topic_id,type,eid,user.id,row.user_id,type==='proof'?JSON.stringify({resourceId:row.resource_id,body:row.body,kind:row.kind,quotation:row.quotation}):null,stamp()));
   ops.push(db.prepare('DELETE FROM '+table+' WHERE id=?').bind(eid));
   await guardedContent(db,{table,row,revision:d.expectedUpdatedAt,guard:id(),ops,fail});
   return json({ok:true});
@@ -332,7 +359,7 @@ export async function studyApi(path,{db,user,d,url,env,h}) {
   if(restoring){
    if(!canRestore)fail(403,'אין הרשאת שחזור.');
    if(!Number.isSafeInteger(d.versionId)||!['before','after'].includes(d.which)||d.expectedUpdatedAt!==revision)fail(409,'הפריט השתנה. פתחו שוב את ההיסטוריה.');
-   const event=await first(db,"SELECT * FROM study_events WHERE entity_type=? AND entity_id=? AND id=? "+(admin?"":"AND action NOT IN ('hide','restore','redact') AND id>COALESCE((SELECT MAX(x.id) FROM study_events x WHERE x.entity_type=? AND x.entity_id=? AND x.action IN ('hide','restore','redact')),0)"),...([type,eid,d.versionId].concat(admin?[]:[type,eid])));
+   const event=await first(db,"SELECT * FROM study_events WHERE entity_type=? AND entity_id=? AND id=? "+(admin?"":"AND action NOT IN ('hide','restore','redact','delete') AND id>COALESCE((SELECT MAX(x.id) FROM study_events x WHERE x.entity_type=? AND x.entity_id=? AND x.action IN ('hide','restore','redact','delete')),0)"),...([type,eid,d.versionId].concat(admin?[]:[type,eid])));
    const raw=event?.[d.which+'_json'];if(!raw)fail(404,'הגרסה לא נמצאה.');
    const v=JSON.parse(raw),next={type,id:eid,expectedUpdatedAt:revision};
    const call=(path,d)=>studyApi(path,{db,user,d,url,env,h});
@@ -346,7 +373,7 @@ export async function studyApi(path,{db,user,d,url,env,h}) {
    if(!r.meta.changes)fail(409,'הפריט השתנה.');return json({ok:true});
   }
   const before=safeNumber(q('before')??Number.MAX_SAFE_INTEGER,Number.MAX_SAFE_INTEGER,1,Number.MAX_SAFE_INTEGER);
-  const rows=await all(db,"SELECT e.*,u.display_name AS actor FROM study_events e LEFT JOIN users u ON u.id=e.actor_id WHERE entity_type=? AND entity_id=? AND e.id<? "+(admin?"":" AND action NOT IN ('hide','restore','redact') AND e.id>COALESCE((SELECT MAX(x.id) FROM study_events x WHERE x.entity_type=e.entity_type AND x.entity_id=e.entity_id AND x.action IN ('hide','restore','redact')),0)")+" ORDER BY e.id DESC LIMIT 51",type,eid,before);
+  const rows=await all(db,"SELECT e.*,u.display_name AS actor FROM study_events e LEFT JOIN users u ON u.id=e.actor_id WHERE entity_type=? AND entity_id=? AND e.id<? "+(admin?"":" AND action NOT IN ('hide','restore','redact','delete') AND e.id>COALESCE((SELECT MAX(x.id) FROM study_events x WHERE x.entity_type=e.entity_type AND x.entity_id=e.entity_id AND x.action IN ('hide','restore','redact','delete')),0)")+" ORDER BY e.id DESC LIMIT 51",type,eid,before);
   return json({canRestore,revision,versions:rows.slice(0,50).map(e=>({id:e.id,action:e.action,date:e.created_at,actor:e.actor||'עורך',before:e.before_json?JSON.parse(e.before_json):null,after:e.after_json?JSON.parse(e.after_json):null})),more:rows.length>50});
  }
  if(path==='study/activity'){

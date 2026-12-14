@@ -948,3 +948,26 @@ test('Administrator participant view uses ordinary read permissions',async t=>{
  assert.equal(questions.status,200,JSON.stringify(questions.data));
  assert(Array.isArray(questions.data.nodes));
 });
+
+test('Evidence and editorial summaries can be removed with appropriate safeguards',async t=>{
+ const {mf}=await instance();t.after(()=>mf.dispose());
+ const owner=client(mf,'192.0.2.233'),member=client(mf,'192.0.2.234'),guest=client(mf,'192.0.2.235');
+ const o=await owner.call('register','POST',registration('remove-resource-owner',{adminCode:setupCode}));
+ const m=await member.call('register','POST',registration('remove-resource-member'));
+ assert.equal(o.status,200);assert.equal(m.status,200);
+ assert.equal((await owner.call('admin/user','POST',{id:m.data.me.id,status:'approved'})).status,200);
+ const tid=catalog.branches[bid].topicId;
+ const resource=await member.call('study/resource','PUT',{topicId:tid,kind:'evidence',rank:999,archived:false,payload:{title:'ראיה עצמאית להסרה',category:'בדיקה',source:'ב״מ עא ע״ב',claim:'ראיה',branches:[bid]}});
+ assert.equal(resource.status,200,JSON.stringify(resource.data));
+ const check=await member.call('study/resource-delete-check?id='+resource.data.id);
+ assert.equal(check.status,200,JSON.stringify(check.data));assert.equal(check.data.allowed,true);
+ assert.equal((await member.call('study/resource-delete','POST',{id:resource.data.id,expectedUpdatedAt:check.data.revision})).status,200);
+ assert.equal((await guest.call('community/proof?id='+resource.data.id)).status,404);
+ const e=await owner.call('admin/editorial','PUT',{branchId:bid,summary:'תקציר מיוחד להסרה',agreements:[],questions:[],status:'open'});
+ assert.equal(e.status,200);
+ const b=await guest.call('branch?id='+bid);
+ assert.equal((await member.call('study/editorial-delete','POST',{id:bid,expectedUpdatedAt:b.data.editorial.updatedAt})).status,403);
+ assert.equal((await owner.call('study/editorial-delete','POST',{id:bid,expectedUpdatedAt:b.data.editorial.updatedAt})).status,200);
+ assert.equal((await guest.call('branch?id='+bid)).data.editorial,null);
+ assert(!JSON.stringify((await guest.call('community/latest')).data).includes('תקציר מיוחד להסרה'));
+});
