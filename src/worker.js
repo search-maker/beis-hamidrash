@@ -4,6 +4,7 @@ import { commentVisible } from './community.js';
 import { factorSecret, encryptFactor, otpStep, recoverySet, consumeFactor } from './totp.js';
 import { attachmentRoutes, attachmentsApi } from './attachments.js';
 import { privateRoutes, privateApi } from './private.js';
+import { feedbackRoutes, feedbackApi } from './feedback.js';
 import { validSourceRef, isLibraryRef, activeOtzaria, otzariaPreview, libraryCatalog } from './otzaria.js';
 
 const SESSION_SECONDS = 7 * 86400;
@@ -198,7 +199,7 @@ async function api(req, env) {
   const writes = !['GET','HEAD'].includes(method);
   if (writes && (req.headers.get('Origin') !== url.origin || req.headers.get('Sec-Fetch-Site') === 'cross-site')) fail(403, 'מקור הבקשה אינו מורשה.');
   const routes = {
-    ...studyRoutes,...privateRoutes,...attachmentRoutes,
+    ...studyRoutes,...privateRoutes,...attachmentRoutes,...feedbackRoutes,
     'source-correction':'POST', me:'GET', register:'POST', login:'POST','security/setup':'POST','security/enable':'POST','security/disable':'POST','security/recovery-codes':'POST','backup/status':'GET','backup/config':'PUT', recover:'POST', 'password/reset':'POST', 'email/verify':'POST', 'email/resend':'POST', logout:'POST', profile:'PUT', branch:'GET', position:'PUT', comment:'POST', history:'GET', proposal:'POST',
     admin:'GET', 'admin/mail':'GET', 'admin/mail-retry':'POST', 'admin/pending-count':'GET', 'admin/user':'POST', 'admin/role':'POST', 'admin/editorial':'PUT', 'admin/moderate':'POST', 'admin/proposal':'POST'
   };
@@ -239,6 +240,7 @@ async function api(req, env) {
   }
   if (Object.hasOwn(attachmentRoutes,path)){if(path==='study/attachment-upload'){requireUser(user,false,true);await rate(db,'upload:'+user.id,10,3600);}return attachmentsApi(path,{db,user,d,url,req,h:{fail,json,text,requireUser,id}});}
   if (Object.hasOwn(studyRoutes,path)) return studyApi(path,{db,user,d,url,env,h:{fail,json,text,list,choice,requireUser,id}});
+  if (Object.hasOwn(feedbackRoutes,path)) return feedbackApi(path,{db,user,d,url,h:{fail,json,text,requireUser,rate,now,id}});
   if (Object.hasOwn(privateRoutes,path)) return privateApi(path,{db,user,d,url,h:{fail,json,text,requireUser,rate,now}});
   if (path === 'me') return json({ me:publicUser(user), readerView:!!readerView, ownerReady:!!await db.prepare('SELECT id FROM users WHERE is_owner=1').first() });
   if (path === 'register') {

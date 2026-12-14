@@ -1,0 +1,38 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createFixture,setupCode,emailToken} from './fixture.mjs';
+test('feedback forum is public to read, approved to write, with one mutable vote per account',async t=>{
+ const {mf,db,mails}=await createFixture();t.after(()=>mf.dispose());
+ let cookie='';
+ const call=async(path,body,auth=true,origin='https://example.test')=>{
+  const response=await mf.dispatchFetch('https://example.test/api/'+path,{method:body?'POST':'GET',headers:{Origin:origin,'Content-Type':'application/json',Cookie:auth?cookie:''},body:body?JSON.stringify(body):undefined});
+  if(auth&&response.headers.get('Set-Cookie'))cookie=response.headers.get('Set-Cookie').split(';')[0];
+  return {status:response.status,data:await response.json()};
+ };
+ const payload={title:'Test improvement',body:'Test report',category:'ideas'};
+ assert.equal((await call('feedback/topics',undefined,false)).status,200);
+ assert.equal((await call('feedback/create',payload,false)).status,401);
+ const email='test-owner@example.test';
+ assert.equal((await call('register',{name:'Test Owner',handle:'testowner',email,password:'test-only-long-password',accept:true,adminCode:setupCode})).status,200);
+ assert.equal((await call('email/verify',{token:emailToken(mails,email)})).status,200);
+ assert.equal((await call('feedback/create',payload,true,'https://evil.test')).status,403);
+ const created=await call('feedback/create',payload);assert.equal(created.status,201);const id=created.data.id;
+ assert.equal((await call('feedback/vote',{id,value:1})).data.votes.up,1);
+ assert.equal((await call('feedback/vote',{id,value:1})).data.votes.up,1);
+ const v=(await call('feedback/vote',{id,value:-1})).data.votes;assert.equal(v.up,0);assert.equal(v.down,1);
+ assert.equal((await call('feedback/vote',{id,value:0})).data.votes.down,0);
+ assert.equal((await call('feedback/vote',{id,value:9})).status,400);
+ assert.equal((await call('feedback/reply',{id,body:'First response'})).status,201);
+ const reply=await call('feedback/reply',{id,body:'Second response'});assert.equal(reply.status,201);
+ let detail=await call('feedback/topic?id='+id,undefined,false);assert.equal(detail.data.replies.length,2);assert(!JSON.stringify(detail).includes(email));
+ assert.equal((await call('feedback/moderate',{id,action:'hide-reply',replyId:reply.data.id,hidden:true})).status,200);
+ detail=await call('feedback/topic?id='+id,undefined,false);assert.equal(detail.data.replies.length,1);
+ assert.equal((await call('feedback/moderate',{id,action:'status',status:'closed'})).status,200);
+ assert.equal((await call('feedback/reply',{id,body:'No'})).status,409);
+ assert.equal((await call('feedback/vote',{id,value:1})).status,409);
+ assert.equal((await call('feedback/moderate',{id,action:'hide-topic',hidden:true})).status,200);
+ assert.equal((await call('feedback/topic?id='+id,undefined,false)).status,404);
+ assert.equal((await call('feedback/topics',undefined,false)).data.topics.length,0);
+ assert.equal((await call('feedback/topics')).data.topics.length,1);
+ const html=await mf.dispatchFetch('https://example.test/feedback.html');assert.equal(html.status,200);assert.match(await html.text(),/בדק הבית/);
+});
