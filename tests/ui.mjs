@@ -173,12 +173,23 @@ try{
  await expect(member.locator('#modalTitle')).toHaveText('היסטוריית גרסאות');await member.locator('#close').click();
 
 
+ // The requested study is an empty six-chapter outline, even on a mobile device.
+ await member.goto(base+'/#shomer-aveidah');
+ await expect(member.locator('#main h1')).toHaveText('גדרי שמירת אבידה וחיובי המוצא');
+ await expect(member.locator('#main .chapter-open')).toHaveCount(6);
+ await member.locator('#start').click();
+ await expect(member.locator('#main h1')).toHaveText('יסוד חיוב השמירה');
+ await expect(member.locator('#main .chapter-open')).toHaveCount(0);
+ await expect(member.locator('#start')).toBeDisabled();
+ await expect(member.locator('#join')).toBeVisible();
  // A regular approved participant creates a complete new topic, not an administrator.
  await member.locator('#homeLink').click();
  await expect(member.locator('#main h1')).toHaveText('בית המדרש הערוך');
  await member.locator('#newTopic').click();
  await expect(member.locator('#studyNodeForm')).toContainText('קדמות ספר הזוהר');
+ await expect(member.locator('#studyNodeForm [name=discussionMode]')).toHaveValue('open');
  await member.locator('#studyNodeForm [name=title]').fill('סוגיה שנוסדה בידי משתתף');
+ await member.locator('#studyNodeForm [name=additionalChapters]').fill('פרק נוסף');
  await member.locator('#studyNodeForm [name=intro]').fill('פתיחת השאלה');
  await member.locator('#studyNodeForm [name=firstBranch]').fill('בירור ראשון');
  await member.locator('#studyNodeForm [name=firstQuestion]').fill('שאלת הסוגיה');
@@ -190,6 +201,21 @@ try{
  member.once('dialog',d=>d.dismiss());await member.getByRole('button',{name:'מחיקת הענף שלי',exact:true}).click();
  await expect(member.locator('#main h1')).toHaveText('בירור ראשון');
  const communityHash=await member.evaluate(()=>location.hash);
+ await expect(member.locator('#main .open-study')).toBeVisible();await expect(member.locator('#main .positiongrid')).toHaveCount(0);
+ await member.locator('#write').click();await expect(member.locator('#posForm select[name=side]')).toHaveCount(0);
+ await member.locator('#posForm [name=thesis]').fill('ביאור עיוני בלי שיוך לצד');
+ await member.locator('#posForm [type=submit]').click();await expect(member.locator('.post.mine')).toContainText('ביאור עיוני בלי שיוך לצד');
+ await member.locator('.post.mine [data-derive-id]').click();await expect(member.locator('#studyNodeForm [name=related]:checked')).toHaveCount(1);
+ await expect(member.locator('#sourceRows [data-row-key=url]')).toHaveValue(new RegExp('#'+communityHash.slice(1)+'/position/'));
+ await member.locator('#close').click();
+ await member.getByRole('button',{name:'עריכת גוף הענף',exact:true}).click();
+ await member.locator('#studyNodeForm [name=discussionMode]').selectOption('debate');
+ await member.locator('#studyNodeForm [type=submit]').click();await expect(member.locator('#main .positiongrid .panel')).toHaveCount(3);
+ await expect(member.locator('.post.mine')).toContainText('ביאור עיוני בלי שיוך לצד');
+ await member.getByRole('button',{name:'עריכת גוף הענף',exact:true}).click();
+ await member.locator('#studyNodeForm [name=discussionMode]').selectOption('inherit');
+ await member.locator('#studyNodeForm [type=submit]').click();await expect(member.locator('#main .open-study')).toBeVisible();
+
  await member.locator('#addBranchEvidence').click();
  await member.locator('#studyResourceForm [name=title]').fill('ראיה של המשתתף');
  await member.locator('#studyResourceForm [name=source]').fill('מראה מקום בדיקה');
