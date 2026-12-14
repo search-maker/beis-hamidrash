@@ -565,21 +565,24 @@ function selectedProofQuote(container,selector){
 }
 async function proofReplyForm(r,p,kind,quotation=''){
  if(!gate())return;
- const branches=flat(topic).filter(({b})=>r.payload.branches.includes(b.id));
+ let locks=[];try{if(me?.role!=='admin')locks=(await api('study/governance?topicId='+encodeURIComponent(r.topicId))).locks;}catch(e){toast(e.message);return}
+ const branches=flat(topic).filter(({b})=>r.payload.branches.includes(b.id)&&!locks.includes(b.id));
+ if(p&&locks.includes(p.branchId)){toast('הענף נעול לכתיבה.');return}
  if(!branches.length){toast('אין ענף גלוי לראיה זו.');return}
  let people=[];if(!p){try{people=(await api('community/people')).people}catch{}}
- modal(p?'השבה לדברי '+p.name:'פלפול על הראיה',`<form class="formgrid" id="proofReplyForm">${sel('סוג הדברים','kind',proofKinds,kind)}${p?'':sel('הענף','branchId',Object.fromEntries(branches.map(({b})=>[b.id,b.shortTitle])),branch?.id||branches[0].b.id)+sel('הפניה למשתתף מסוים (רשות)','targetUserId',{'':'למחבר הראיה / לכל הלומדים',...Object.fromEntries(people.filter(u=>u.id!==me.id).map(u=>[u.id,u.name]))},'')}${area('ציטוט מדויק מתוך הדברים הנידונים (רשות)','quotation',quotation,'maxlength="4000"')}${area('תוכן הדברים','body','','required maxlength="12000" rows="7"')}${end('פרסום הדברים')}</form>`);
+ modal(p?'השבה לדברי '+p.name:'פלפול על הראיה',`<form class="formgrid" id="proofReplyForm">${sel('סוג הדברים','kind',proofKinds,kind)}${p?'':sel('הענף','branchId',Object.fromEntries(branches.map(({b})=>[b.id,b.shortTitle])),branches.some(({b})=>b.id===branch?.id)?branch.id:branches[0].b.id)+sel('הפניה למשתתף מסוים (רשות)','targetUserId',{'':'למחבר הראיה / לכל הלומדים',...Object.fromEntries(people.filter(u=>u.id!==me.id).map(u=>[u.id,u.name]))},'')}${area('ציטוט מדויק מתוך הדברים הנידונים (רשות)','quotation',quotation,'maxlength="4000"')}${area('תוכן הדברים','body','','required maxlength="12000" rows="7"')}${end('פרסום הדברים')}</form>`);
  $('#proofReplyForm').dataset.draftKey=r.id+':'+(p?.id||'root');
  wire('#proofReplyForm',async f=>{await api('community/reply','POST',{resourceId:r.id,parentId:p?.id||null,branchId:p?.branchId||val(f,'branchId'),kind:val(f,'kind'),body:val(f,'body'),quotation:val(f,'quotation'),targetUserId:val(f,'targetUserId')||null});toast('הדברים פורסמו.');await openProof(r.id)});
 }
 function editProofReply(r,p){
  if(!gate())return;
- const adminEdit=me.role==='admin';
+ const adminEdit=me.role==='admin'&&p.userId!==me.id;
  modal('עריכת דברים',`<form class="formgrid" id="proofEditForm">${sel('סוג הדברים','kind',proofKinds,p.kind)}${area('תוכן','body',p.body,'required maxlength="12000" rows="7"')}${adminEdit?area('ציטוט — אפשר לקצר או להסיר','quotation',p.quotation,'maxlength="4000"')+'<p class="muted">עריכת גבאי אינה מוצגת בהיסטוריה הציבורית.</p>':''}${end('שמירה')}</form>`);
  wire('#proofEditForm',async f=>{await api('community/edit-reply','PUT',{id:p.id,kind:val(f,'kind'),body:val(f,'body'),expectedUpdatedAt:p.updatedAt,...(adminEdit?{quotation:val(f,'quotation'),redact:adminEdit}: {})});await openProof(r.id)});
 }
-let latestObserver=null;
-async function latestStudy(before=null,unread=false,filters={topicId:'',author:''}){
+let latestObserver=null,latestResume=null,latestGeneration=0;
+async function latestStudy(before=null,unread=false,filters={topicId:'',author:''},resume=null){
+ const generation=++latestGeneration;
  latestObserver?.disconnect();
  const fetchPage=async cursor=>{
   const params=new URLSearchParams();
@@ -591,11 +594,24 @@ async function latestStudy(before=null,unread=false,filters={topicId:'',author:'
  };
  try{
   const r=await fetchPage(before),events=[...r.events];
+  let tail=r,restored=false;
+  if(resume?.anchor){
+   for(let page=1;tail.more&&page<12&&!events.some(e=>e.id===resume.anchor);page++){
+    tail=await fetchPage(events.at(-1)?.id);events.push(...tail.events);if(!tail.events.length)break;
+   }
+   restored=events.some(e=>e.id===resume.anchor);
+  }
+  if(generation!==latestGeneration)return;
   const canMark=!filters.topicId&&!filters.author;
-  modal('מה נתחדש בבית המדרש',`<div class="study-buttons">${me?studyButton('latestMode',unread?'כל השינויים':'מאז העיון האחרון'):''}${me&&r.cursor>0&&canMark?studyButton('markLatest','סימון עד כאן כנקראו'):''}</div><form id="latestFilters" class="study-buttons">${sel('סוגיה','topicId',{'':'כל הסוגיות',...Object.fromEntries(data.topics.map(t=>[t.id,t.title]))},filters.topicId)}${field('שם הכותב','author','search',filters.author,'maxlength="80"')}${end('סינון')}</form><p class="muted">פרסומים ועריכות בכל הסוגיות${unread?' שטרם סימנתם כנקראו':''}. גללו להמשך העיון.</p><div id="latestRows">${events.map(latestEventMarkup).join('')||'<p>אין שינויים בתחום זה.</p>'}</div><div id="latestMore">${r.more?studyButton('latestPrevious','שינויים קודמים'):''}</div>`);
-  const rows=$('#latestRows'),more=$('#latestMore');wireStudyEvents(events,rows);
+  modal('מה נתחדש בבית המדרש',`<div class="study-buttons">${studyButton('latestNewest','חידושים אחרונים')}${me?studyButton('latestMode',unread?'כל השינויים':'מאז העיון האחרון'):''}${me&&r.cursor>0&&canMark?studyButton('markLatest','סימון עד כאן כנקראו'):''}</div><form id="latestFilters" class="study-buttons">${sel('סוגיה','topicId',{'':'כל הסוגיות',...Object.fromEntries(data.topics.map(t=>[t.id,t.title]))},filters.topicId)}${field('שם הכותב','author','search',filters.author,'maxlength="80"')}${end('סינון')}</form><p class="muted">פרסומים ועריכות בכל הסוגיות${unread?' שטרם סימנתם כנקראו':''}. גללו להמשך העיון.</p><div id="latestRows">${events.map(latestEventMarkup).join('')||'<p>אין שינויים בתחום זה.</p>'}</div><div id="latestMore">${tail.more?studyButton('latestPrevious','שינויים קודמים'):''}</div>`);
+  const rows=$('#latestRows'),more=$('#latestMore'),dialog=$('#modal');wireStudyEvents(events,rows);
+  const remember=(anchor,offset=0)=>{latestResume={unread,filters:{...filters},anchor,offset};$('#latestShortcut').textContent='חזרה לחידושים'};
+  dialog.scrollTop=0;
+  rows.addEventListener('click',ev=>{const entry=ev.target.closest('[data-latest-id]');if(entry&&ev.target.closest('button,a'))remember(Number(entry.dataset.latestId),entry.getBoundingClientRect().top-dialog.getBoundingClientRect().top)},true);
+  if(restored){const entry=rows.querySelector('[data-latest-id="'+resume.anchor+'"]');if(entry)requestAnimationFrame(()=>{if(rows.isConnected)dialog.scrollTop+=entry.getBoundingClientRect().top-dialog.getBoundingClientRect().top-(resume.offset||0)});}
+  $('#latestNewest').onclick=()=>{latestResume=null;$('#latestShortcut').textContent='מה נתחדש';latestStudy(null,unread,filters)};
   wire('#latestFilters',async f=>latestStudy(null,unread,{topicId:val(f,'topicId'),author:val(f,'author').trim()}));
-  let loading=false,hasMore=r.more;
+  let loading=false,hasMore=tail.more;
   const append=async()=>{
    if(loading||!hasMore||!rows.isConnected||!$('#modal').open)return;
    loading=true;const button=$('#latestPrevious');if(button)button.disabled=true;
@@ -694,7 +710,7 @@ function renderHome(){
  $('#topics').innerHTML='';$('#sidebar').innerHTML='';$('#rail').innerHTML='';
  $('#main').innerHTML=`<section class="paper home-intro"><div class="kicker">בית מדרש של לומדים</div><h1>בית המדרש הערוך</h1>${reportLink('site','site','הערה או הצעה על האתר')}<p>מקום לבירור סוגיות בהלכה כסדרן — לשון המקורות, ראיות, דחיות ותמציות השיטות.</p><div class="study-buttons"><button class="btn" id="newTopic">＋ פתיחת סוגיה חדשה</button><button class="btn outline" id="latestAll">מה נתחדש</button><button class="btn outline" id="siteIntro">איך משתמשים?</button>${me?'<button class="btn outline" id="homePersonal">הסוגיות שלי</button><button class="btn outline" id="studyInbox">התראות</button>':'<button class="btn outline" id="homeJoin">הרשמה להשתתפות</button>'}</div></section><section class="home-directory"><div class="sectiontitle"><h2>בחרו סוגיה לעיון</h2><span class="muted">${data.topics.length} סוגיות</span></div><label class="field">סינון סוגיות<input id="homeFilter" type="search" value="${esc(homeQuery)}" placeholder="שם הסוגיה או נושא הבירור"></label><div class="home-grid">${visible.map(t=>{const n=studyNodes.find(x=>x.id===t.id);return `<button class="paper home-topic" data-home-topic="${esc(t.id)}"><span class="kicker">${esc(n?.creator?'מייסד: '+n.creator:'סוגיה פתוחה')}</span><h3>${esc(t.title)}</h3><p>${esc((t.intro||'').slice(0,200))}${(t.intro||'').length>200?'…':''}</p><span class="muted">${t.chaptersCount??t.chapters.length} פרקים · ${t.branchesCount??flat(t).length} ענפים</span><b class="home-link">לפתיחת הסוגיה ←</b></button>`}).join('')||'<p class="muted">אין סוגיות מתאימות.</p>'}</div><div class="study-buttons">${homePage?studyButton('homePrevious','סוגיות קודמות'):''}${homePage<maxPage?studyButton('homeNext','סוגיות נוספות'):''}</div></section>`;
  $('#homeFilter').oninput=e=>{const q=e.target.value;homeQuery=q;homePage=0;renderHome();const input=$('#homeFilter');input.focus();input.setSelectionRange(q.length,q.length)};if($('#homePrevious'))$('#homePrevious').onclick=()=>{homePage--;renderHome()};if($('#homeNext'))$('#homeNext').onclick=()=>{homePage++;renderHome()};
- $('#newTopic').onclick=()=>quickStructure('topic');$('#latestAll').onclick=()=>latestStudy();$('#siteIntro').onclick=guide;
+ $('#newTopic').onclick=()=>quickStructure('topic');$('#latestAll').onclick=()=>latestResume?latestStudy(null,latestResume.unread,latestResume.filters,latestResume):latestStudy();$('#siteIntro').onclick=guide;
  $$('[data-home-topic]').forEach(b=>b.onclick=()=>select(b.dataset.homeTopic));
  if($('#homeJoin'))$('#homeJoin').onclick=()=>auth('register');
  if($('#homePersonal'))$('#homePersonal').onclick=personalStudy;
@@ -837,10 +853,12 @@ async function governancePanel(panel,tid,bid){
   const r=await api('study/governance?topicId='+encodeURIComponent(tid));
   if(!panel.isConnected||topic.id!==tid)return;
   governance={...r,tid};
-  if(bid&&r.locks.includes(bid)){const p=document.createElement('p');p.className='notice';p.textContent='הענף נעול לכתיבה. אפשר לעיין בדברים ולפנות לגבאי.';panel.prepend(p);}
+  if(bid&&r.locks.includes(bid)){const p=document.createElement('p');p.className='notice';p.textContent='הענף נעול לכתיבה. אפשר לעיין בדברים ולפנות לגבאי.';panel.prepend(p);
+   if(me?.role!=='admin')for(const el of $$('#main #write,#main #addBranchEvidence,#main #studyAddEvidence,#main #commentForm textarea,#main #commentForm [type=submit],#main [data-study-edit],#main [data-edit],#main [data-edit-proof]')){el.disabled=true;el.title='הענף נעול לכתיבה'}
+  }
   if(r.canManage&&!readerView){
    if(bid){const b=document.createElement('button');b.className='mini-btn';b.id='branchLock';b.textContent=r.locks.includes(bid)?'פתיחת הענף לכתיבה':'נעילת הענף';b.onclick=async()=>{const locked=!r.locks.includes(bid);if(!confirm(locked?'לנעול את הענף לכתיבה?':'לפתוח מחדש את הענף?'))return;try{await api('study/branch-lock','PUT',{branchId:bid,locked});await refresh();toast(locked?'הענף ננעל.':'הענף נפתח.')}catch(e){toast(e.message)}};panel.prepend(b)}
-   if(!$('#reorderStudy')&&!bid&&canArrange(tid)){const b=document.createElement('button');b.className='mini-btn';b.textContent='סידור פרקים וענפים';b.onclick=()=>{main();};panel.prepend(b)}
+   if(!$('#reorderStudy')&&!bid&&canArrange(tid)){const b=document.createElement('button');b.className='mini-btn';b.textContent='סידור פרקים וענפים';b.onclick=()=>arrangeStudy(chapter?.id||tid);panel.prepend(b)}
   }
   if(me?.role==='admin'){const b=document.createElement('button');b.className='mini-btn';b.id='manageTopicResponsibility';b.textContent='אחראים לסוגיה';b.onclick=()=>manageTopicResponsibility(tid);panel.prepend(b)}
  }catch(e){if(panel.isConnected&&me?.role==='admin')toast(e.message)}
@@ -1005,7 +1023,7 @@ function latestEventMarkup(e){
   const fields=[...historyFields(e.after).values()].filter(f=>f.value.trim()&&!['הוסר','סדר','מצב','צד'].includes(f.label));
   content=fields.map(f=>`<div class="latest-field"><h4>${esc(f.label)}</h4><p class="study-text">${citeText(f.value)}</p></div>`).join('')||'<p class="muted">לפתיחת הפריט לחצו על הכפתור שלעיל.</p>';
  }else content='<p class="muted">אין נוסח שמור להצגה בעדכון זה. אפשר לפתוח את הפריט.</p>';
- return `<article class="latest-entry ${e.unread?'study-unread':''}" data-event-action="${esc(e.action)}">${topicLine}${studyEventRow(e)}<div class="latest-content">${content}</div></article>`;
+ return `<article class="latest-entry ${e.unread?'study-unread':''}" data-event-action="${esc(e.action)}" data-latest-id="${esc(e.id)}">${topicLine}${studyEventRow(e)}<div class="latest-content">${content}</div></article>`;
 }
 function wireStudyEvents(events,root){
  root.querySelectorAll('[data-event-nav]').forEach(b=>b.onclick=async()=>{
@@ -1384,6 +1402,7 @@ async function privateThread(peerId,before=null){
   if(r.messages.length){try{const read=await api('private/read','POST',{userId:peerId,through:r.messages.at(-1).id});if(uid===me?.id){privateCount=read.unread;renderPrivateBadge()}}catch{}}
  }catch(e){if(uid===me?.id&&gen===privateGeneration)toast(e.message)}
 }
+$('#latestShortcut').onclick=()=>latestResume?latestStudy(null,latestResume.unread,latestResume.filters,latestResume):latestStudy();
 $('#adminAccessButton').onclick=()=>openAdminPage();$('#readerViewEnd').onclick=()=>toggleReaderView(false);$('#cleanReading').onclick=()=>{const on=document.body.classList.toggle('clean-reading');$('#cleanReading').textContent=on?'סיום לימוד נקי':'לימוד נקי';};
 $('#privateMessages').onclick=()=>privateInbox();
 document.addEventListener('click',async e=>{

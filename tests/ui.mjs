@@ -80,6 +80,8 @@ try{
  await expect(owner.locator('#latestRows .latest-entry[data-event-action="create"]').filter({hasText:'עמדת בדיקה מתוך ממשק האתר'})).toBeVisible();
  await editedLatest.locator('[data-event-nav]').click();
  await expect(owner.locator('.post.mine.focused-content')).toContainText('עמדה מעודכנת מתוך ממשק האתר');
+ await expect(owner.locator('#latestShortcut')).toHaveText('חזרה לחידושים');
+ await owner.locator('#latestShortcut').click();await expect(owner.locator('#latestRows .latest-entry[data-event-action="edit"]').filter({hasText:'עמדה מעודכנת מתוך ממשק האתר'})).toBeVisible();await owner.locator('#close').click();
  await owner.locator('#main .study-tools details summary').click();
  for(const [id,title] of [['questionIndex','מפתח הקושיות והשאלות'],['bookIndex','מפתח ספרים ומחברים'],['studyEvidence','מפתח הראיות והפוסקים'],['studyVerdicts','מצב בירור הראיות'],['studyChanges','יומן השינויים'],['studyPrint','הדפסת הסוגיה כקונטרס']]){
    await owner.locator('#'+id).click();await expect(owner.locator('#modalTitle')).toHaveText(title);await owner.locator('#close').click();
@@ -109,7 +111,9 @@ try{
  await owner.locator('#adminAccessButton').click();
  await expect(owner.locator('#main h1')).toHaveText('ניהול בית המדרש');
  await expect(owner.locator('#adminUsers')).toContainText('ממתין לאישור הגבאי');
- await owner.locator('#adminReports').click();await expect(owner.locator('#modalBody')).toContainText('בדיקת דיווח בענף');await owner.locator('[data-report-review]').first().click();await expect(owner.locator('#reviewReportForm')).toBeVisible();await owner.locator('#reviewReportForm [name=note]').fill('טופל בבדיקה');await owner.locator('#reviewReportForm [type=submit]').click();await expect(owner.locator('#modalTitle')).toHaveText('פניות לעיון הגבאים');await owner.locator('#reportFilter').selectOption('closed');await expect(owner.locator('#modalBody')).toContainText('טופל בבדיקה');await owner.locator('#close').click();
+ await owner.locator('#adminReports').click();await expect(owner.locator('#modalBody')).toContainText('בדיקת דיווח בענף');
+ await owner.locator('[data-report-assign]').first().click();await owner.locator('#assignReportForm [name=userId]').selectOption({label:'עורך הבדיקה'});await owner.locator('#assignReportForm [type=submit]').click();await expect(owner.locator('#modalBody')).toContainText('בטיפול: עורך הבדיקה');
+ await owner.locator('[data-report-review]').first().click();await expect(owner.locator('#reviewReportForm')).toBeVisible();await owner.locator('#reviewReportForm [name=note]').fill('טופל בבדיקה');await owner.locator('#reviewReportForm [type=submit]').click();await expect(owner.locator('#modalTitle')).toHaveText('פניות לעיון הגבאים');await owner.locator('#reportFilter').selectOption('closed');await expect(owner.locator('#modalBody')).toContainText('טופל בבדיקה');await owner.locator('#close').click();
  await owner.locator('#adminActivityAudit').click();await expect(owner.locator('#modalTitle')).toHaveText('יומן תוכן ומחיקות — לגבאים בלבד');await owner.locator('#close').click();
  await owner.locator('#adminMetrics').click();await expect(owner.locator('#modalTitle')).toHaveText('פעילות הסוגיות');await expect(owner.locator('#modalBody')).toContainText('בין השמשות');await owner.locator('#close').click();
  assert.equal(new URL(owner.url()).hash,'#admin');
@@ -126,6 +130,8 @@ try{
  await member.locator('#profileForm [type=submit]').click();await expect(member.locator('#modalTitle')).toHaveText('החשבון שלי');await expect(member.locator('#account')).toHaveText('משתתף הבדיקה');await member.locator('#close').click();await expect(member.locator('#modal')).not.toBeVisible();
  await member.locator('#write').click();await member.locator('[name=thesis]').fill('עמדה שנכתבה לאחר אישור המנהל');await expect(member.locator('#posForm .draft-state')).toContainText('הטיוטה נשמרה בחשבונך.');await member.locator('#close').click();await member.locator('#write').click();await expect(member.locator('#posForm .draft-state')).toContainText('קיימת טיוטה שמורה');member.once('dialog',d=>d.accept());await member.locator('#posForm [data-load-draft]').click();await expect(member.locator('[name=thesis]')).toHaveValue('עמדה שנכתבה לאחר אישור המנהל');await member.locator('#posForm [type=submit]').click();
  await expect(member.locator('.post.mine')).toContainText('עמדה שנכתבה לאחר אישור המנהל');
+ await member.locator('#watchBranch').click();await expect(member.locator('#itemWatchToggle')).toHaveText('התחלת מעקב');await member.locator('#itemWatchToggle').click();await expect(member.locator('#toast')).toContainText('המעקב נשמר');
+ await member.locator('#watchBranch').click();await expect(member.locator('#itemWatchToggle')).toHaveText('הפסקת מעקב');await member.locator('#itemWatchToggle').click();
  await member.locator('#commentForm [name=text]').fill('תגובה מממשק הטלפון');await member.locator('#commentForm [type=submit]').click();await expect(member.locator('.comment').last()).toContainText('תגובה מממשק הטלפון');
  assert.equal(await member.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
  // The new comparison and summaries use live data, not sample accounts.
@@ -204,6 +210,10 @@ try{
  // Another account reads and responds to the participant-founded topic.
  await owner.goto(base+'/'+communityHash);await owner.reload();
  await expect(owner.locator('#main h1')).toHaveText('בירור ראשון');
+ await expect(owner.locator('#branchLock')).toHaveText('נעילת הענף');owner.once('dialog',d=>d.accept());await owner.locator('#branchLock').click();
+ await expect(owner.locator('#branchLock')).toHaveText('פתיחת הענף לכתיבה');
+ await member.reload();await expect(member.locator('#write')).toBeDisabled();await expect(member.locator('#main .study-tools')).toContainText('הענף נעול לכתיבה');
+ owner.once('dialog',d=>d.accept());await owner.locator('#branchLock').click();await expect(owner.locator('#branchLock')).toHaveText('נעילת הענף');await member.reload();await expect(member.locator('#write')).toBeEnabled();
  await owner.locator('[data-open-proof]').first().click();
  await expect(owner.locator('#proofThread')).toContainText('טיוטת בירור של המשתתף');
  await owner.locator('[data-proof-reply]').first().click();
