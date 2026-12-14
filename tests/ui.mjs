@@ -68,7 +68,7 @@ try{
  await expect(owner.locator('#torahReader')).toBeVisible();
  await expect(owner.locator('#torahReader .torah-reader-text')).toContainText('לשון מקור לצורך הבדיקה בלבד.');
  await expect(owner.locator('#torahReader .torah-reader-credit')).toContainText('Public Domain');
- await owner.locator('#torahReader button').click();
+ await owner.locator('#torahReader button[aria-label="סגירת המקור"]').click();
  await expect(owner.locator('#torahReader')).toBeHidden();
 
  await owner.locator('.post.mine [data-history]').click();await expect(owner.locator('#modalBody')).toContainText('עמדת בדיקה מתוך ממשק האתר');await owner.locator('#close').click();
