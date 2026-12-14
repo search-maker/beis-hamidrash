@@ -132,7 +132,10 @@ try{
  await expect(member.locator('.post.mine')).toContainText('עמדה שנכתבה לאחר אישור המנהל');
  await member.locator('#watchBranch').click();await expect(member.locator('#itemWatchToggle')).toHaveText('התחלת מעקב');await member.locator('#itemWatchToggle').click();await expect(member.locator('#toast')).toContainText('המעקב נשמר');
  await member.locator('#watchBranch').click();await expect(member.locator('#itemWatchToggle')).toHaveText('הפסקת מעקב');await member.locator('#itemWatchToggle').click();
- await member.locator('#commentForm [name=text]').fill('תגובה מממשק הטלפון');await member.locator('#commentForm [type=submit]').click();await expect(member.locator('.comment').last()).toContainText('תגובה מממשק הטלפון');
+ await expect(member.locator('#toast')).toContainText('המעקב הוסר');
+ await expect(member.locator('#modal')).not.toBeVisible();
+ await member.locator('#commentForm [name=text]').fill('תגובה מממשק הטלפון');await member.locator('#commentForm [type=submit]').click();await expect(member.locator('#toast')).toContainText('המענה נוסף');
+ await expect(member.locator('.comment').last()).toContainText('תגובה מממשק הטלפון');
  assert.equal(await member.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
  // The new comparison and summaries use live data, not sample accounts.
  await member.locator('#studySummaryLink').click();await member.locator('#studyWrite').click();
