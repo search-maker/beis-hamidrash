@@ -871,12 +871,23 @@ async function manageTopicResponsibility(tid){
   wire('#topicManagerForm',async f=>{const users=await api('private/contacts?q='+encodeURIComponent(val(f,'managerQuery')));$('#managerResults').innerHTML=users.contacts.map(u=>`<button class="mini-btn" data-assign-manager="${esc(u.id)}">${esc(u.name)} — מינוי</button>`).join('')||'<p>לא נמצאו משתתפים.</p>';$$('[data-assign-manager]').forEach(b=>b.onclick=async()=>{try{await api('study/topic-manager','PUT',{topicId:tid,userId:b.dataset.assignManager,enabled:true});manageTopicResponsibility(tid)}catch(e){toast(e.message)}})});
  }catch(e){toast(e.message)}
 }
+let watchOperation=Promise.resolve();
 async function itemWatch(kind,id,label){
  if(!gate())return;
  try{
+  await watchOperation;
   const r=await api('study/item-watches'),existing=r.items.some(x=>x.kind===kind&&x.id===id);
   modal('מעקב פרטני',`<h3>${esc(label)}</h3><p>עדכונים בפריט זה יופיעו בהתראות האישיות באתר, בנוסף למעקב אחר סוגיות. אין שינוי בהעדפות המייל של הסוגיות.</p><button class="btn" id="itemWatchToggle">${existing?'הפסקת מעקב':'התחלת מעקב'}</button>`);
-  $('#itemWatchToggle').onclick=async()=>{try{await api('study/item-watch','PUT',{kind,id,enabled:!existing});close();toast(existing?'המעקב הוסר.':'המעקב נשמר.');updateStudyBadge()}catch(e){toast(e.message)}};
+  $('#itemWatchToggle').onclick=()=>{
+   close();
+   watchOperation=watchOperation.then(async()=>{
+    try{
+     await api('study/item-watch','PUT',{kind,id,enabled:!existing});
+     toast(existing?'המעקב הוסר.':'המעקב נשמר.');
+     updateStudyBadge();
+    }catch(e){toast(e.message)}
+   });
+  };
  }catch(e){toast(e.message)}
 }
 async function itemWatchList(){
