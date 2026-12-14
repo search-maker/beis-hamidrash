@@ -1041,7 +1041,23 @@ test('One-time cleanup is limited to the identified study, preserves titles and 
  const n=await db.prepare('SELECT payload FROM study_nodes WHERE id=?').bind(nid).first();assert.equal(JSON.parse(n.payload).title,'ענף לשימור');assert.equal(JSON.parse(n.payload).summary,'');
  const results=await other.call('branch?id='+nid);assert.equal(results.status,200);assert.equal(results.data.positions.length,1);assert.equal(results.data.positions[0].thesis,'דברי כותב אחר');
  assert.equal((await other.call('branch?id='+bid)).data.positions.find(p=>p.userId===uid).thesis,'תוכן בסוגיה אחרת');
- assert(!JSON.stringify((await other.call('community/latest')).data).includes('דברים לא מורשים'));
+ const latest=await other.call('community/latest?topicId='+tid);
+ assert.equal(latest.status,200,JSON.stringify(latest.data));
+ assert(!JSON.stringify(latest.data).includes('דברים לא מורשים'));
+ assert(!JSON.stringify(latest.data).includes('תקציר לא מורשה'));
+ assert(!JSON.stringify(latest.data).includes('פתיחה לא מורשית'));
+ for(const [id,title] of [[tid,'שיעורי תורה'],[cid,'פרק לשימור'],[nid,'ענף לשימור']]){
+  const events=latest.data.events.filter(e=>e.type==='node'&&e.entityId===id);
+  assert.equal(events.length,1,JSON.stringify(events));
+  assert.equal(events[0].action,'create');assert.equal(events[0].before,null);
+  assert.equal(events[0].after.payload.title,title);
+  const created=await db.prepare("SELECT created_at FROM study_events WHERE entity_type='node' AND entity_id=? AND action='create'").bind(id).first();
+  assert.equal(events[0].date,created.created_at);
+ }
+ const h=(await other.call('study/history?type=node&id='+nid)).data;
+ assert.equal(h.versions.length,0,'Moderator edits remain private');
+ const next=await other.call('community/latest?topicId='+tid+'&before='+latest.data.events.at(-1).id);
+ assert.equal(next.data.events.length,0,'No duplicated events on pagination');
 });
 
 test('Fine watches, report assignment, scoped managers and branch locking enforce permissions',async t=>{

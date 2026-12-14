@@ -233,6 +233,13 @@ try{
  await owner.locator('[data-open-node]').first().click();await expect(owner.locator('#main h1')).toHaveText('בירור ראשון');
  await expect(owner.locator('#main')).not.toContainText('שאלת הסוגיה');
  await expect(owner.locator('#main')).toContainText('ראיה של המשתתף');
+ await owner.locator('#latestShortcut').click();
+ await owner.locator('#latestNewest').click();
+ await owner.locator('#latestFilters [name=topicId]').selectOption(new URL(owner.url()).hash.slice(1).split('/')[0]);
+ await owner.locator('#latestFilters [type=submit]').click();
+ await expect(owner.locator('#latestRows .latest-entry[data-event-action="create"]').filter({hasText:'פתיחת ענף'}).filter({hasText:'בירור ראשון'})).toBeVisible();
+ await expect(owner.locator('#latestRows')).not.toContainText('שאלת הסוגיה');
+ await owner.locator('#close').click();
  assert.equal(await member.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
 
  // Check private correspondence from a phone and from the desktop, independently of public discussions.

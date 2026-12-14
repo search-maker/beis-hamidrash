@@ -169,8 +169,12 @@ export async function communityApi(path,{db,user,d,url,h,admin,readNode,topicMet
   // This feed is public even for administrators. Never return versions from
   // before the most recent moderation, redaction or deletion boundary.
   const cutoff="COALESCE((SELECT MAX(x.id) FROM study_events x WHERE x.entity_type=e.entity_type AND x.entity_id=e.entity_id AND x.action IN ('hide','restore','redact','delete')),0)";
-  const latestSelect=eventSelect.replace(" FROM study_events e",", (SELECT json_extract(t.payload,'$.title') FROM study_nodes t WHERE t.id=e.topic_id) AS topic_title, CASE WHEN e.entity_type='comment' THEN (SELECT c.quotation FROM comments c WHERE c.id=e.entity_id) WHEN e.entity_type='proof' THEN (SELECT pp.quotation FROM study_proof_posts pp WHERE pp.id=e.entity_id) END AS current_quote, CASE WHEN e.action IN ('create','edit','author-delete') THEN e.before_json END AS latest_before, CASE WHEN e.action IN ('create','edit','restore') THEN e.after_json END AS latest_after FROM study_events e");
-  const rows=await all(db,latestSelect+" WHERE e.id<? AND e.id>? AND "+publicEvent+" AND e.action NOT IN ('hide','delete') AND e.id>="+cutoff+" AND (? IS NULL OR e.topic_id=?) AND (? IS NULL OR instr(COALESCE(actor.display_name,''),?)>0) ORDER BY e.id DESC LIMIT 26",before,after,tid,tid,author,author);
+  // A surviving heading remains a legitimate publication even if a moderator
+  // removed its opening text. Use its original creation event and current title
+  // only: never return the old payload, moderation event, or moderation time.
+  const survivingHeading="e.entity_type='node' AND e.action='create' AND n.id=e.entity_id AND "+active('n')+" AND e.id<="+cutoff;
+  const latestSelect=eventSelect.replace(" FROM study_events e",", (SELECT json_extract(t.payload,'$.title') FROM study_nodes t WHERE t.id=e.topic_id) AS topic_title, CASE WHEN e.entity_type='comment' THEN (SELECT c.quotation FROM comments c WHERE c.id=e.entity_id) WHEN e.entity_type='proof' THEN (SELECT pp.quotation FROM study_proof_posts pp WHERE pp.id=e.entity_id) END AS current_quote, CASE WHEN e.action IN ('create','edit','author-delete') THEN e.before_json END AS latest_before, CASE WHEN "+survivingHeading+" THEN json_object('payload',json_object('title',json_extract(n.payload,'$.title'))) WHEN e.action IN ('create','edit') THEN e.after_json END AS latest_after FROM study_events e");
+  const rows=await all(db,latestSelect+" WHERE e.id<? AND e.id>? AND (("+publicEvent+") OR ("+survivingHeading+")) AND (? IS NULL OR e.topic_id=?) AND (? IS NULL OR instr(COALESCE(actor.display_name,''),?)>0) ORDER BY e.id DESC LIMIT 26",before,after,tid,tid,author,author);
   const snapshot=(raw,row)=>{
    if(!raw)return null;
    const value=JSON.parse(raw);
@@ -178,7 +182,7 @@ export async function communityApi(path,{db,user,d,url,h,admin,readNode,topicMet
    // surviving reply's own version history. Do not repeat stale quotations.
    if(value&&typeof value==='object'){
     if(['comment','proof'].includes(row.entity_type)&&value.quotation!==row.current_quote)delete value.quotation;
-    for(const key of ['target_id','reply_to','parent_id','author_id','user_id','edited_by','created_by','created_at','hidden','archived'])delete value[key];
+    for(const key of ['target_id','reply_to','parent_id','author_id','user_id','edited_by','created_by','created_at','updated_at','hidden','archived'])delete value[key];
    }
    return value;
   };

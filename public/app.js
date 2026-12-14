@@ -603,13 +603,13 @@ async function latestStudy(before=null,unread=false,filters={topicId:'',author:'
   }
   if(generation!==latestGeneration)return;
   const canMark=!filters.topicId&&!filters.author;
-  modal('מה נתחדש בבית המדרש',`<div class="study-buttons">${studyButton('latestNewest','חידושים אחרונים')}${me?studyButton('latestMode',unread?'כל השינויים':'מאז העיון האחרון'):''}${me&&r.cursor>0&&canMark?studyButton('markLatest','סימון עד כאן כנקראו'):''}</div><form id="latestFilters" class="study-buttons">${sel('סוגיה','topicId',{'':'כל הסוגיות',...Object.fromEntries(data.topics.map(t=>[t.id,t.title]))},filters.topicId)}${field('שם הכותב','author','search',filters.author,'maxlength="80"')}${end('סינון')}</form><p class="muted">פרסומים ועריכות בכל הסוגיות${unread?' שטרם סימנתם כנקראו':''}. גללו להמשך העיון.</p><div id="latestRows">${events.map(latestEventMarkup).join('')||'<p>אין שינויים בתחום זה.</p>'}</div><div id="latestMore">${tail.more?studyButton('latestPrevious','שינויים קודמים'):''}</div>`);
+  modal('מה נתחדש בבית המדרש',`<div class="study-buttons">${studyButton('latestNewest','כל החידושים האחרונים')}${me?studyButton('latestMode',unread?'כל השינויים':'מאז העיון האחרון'):''}${me&&r.cursor>0&&canMark?studyButton('markLatest','סימון עד כאן כנקראו'):''}</div><form id="latestFilters" class="study-buttons">${sel('סוגיה','topicId',{'':'כל הסוגיות',...Object.fromEntries(data.topics.map(t=>[t.id,t.title]))},filters.topicId)}${field('שם הכותב','author','search',filters.author,'maxlength="80"')}${end('סינון')}</form><p class="muted">פרסומים ועריכות בכל הסוגיות${unread?' שטרם סימנתם כנקראו':''}. גללו להמשך העיון.</p><div id="latestRows">${events.map(latestEventMarkup).join('')||('<p>'+(unread?'אין חידושים שטרם נקראו.':filters.topicId||filters.author?'לא נמצאו חידושים לפי הסינון שנבחר.':'אין עדיין פרסומים פומביים להצגה.')+'</p>')}</div><div id="latestMore">${tail.more?studyButton('latestPrevious','שינויים קודמים'):''}</div>`);
   const rows=$('#latestRows'),more=$('#latestMore'),dialog=$('#modal');wireStudyEvents(events,rows);
   const remember=(anchor,offset=0)=>{latestResume={unread,filters:{...filters},anchor,offset};$('#latestShortcut').textContent='חזרה לחידושים'};
   dialog.scrollTop=0;
   rows.addEventListener('click',ev=>{const entry=ev.target.closest('[data-latest-id]');if(entry&&ev.target.closest('button,a'))remember(Number(entry.dataset.latestId),entry.getBoundingClientRect().top-dialog.getBoundingClientRect().top)},true);
   if(restored){const entry=rows.querySelector('[data-latest-id="'+resume.anchor+'"]');if(entry)requestAnimationFrame(()=>{if(rows.isConnected)dialog.scrollTop+=entry.getBoundingClientRect().top-dialog.getBoundingClientRect().top-(resume.offset||0)});}
-  $('#latestNewest').onclick=()=>{latestResume=null;$('#latestShortcut').textContent='מה נתחדש';latestStudy(null,unread,filters)};
+  $('#latestNewest').onclick=()=>{latestResume=null;$('#latestShortcut').textContent='מה נתחדש';latestStudy()};
   wire('#latestFilters',async f=>latestStudy(null,unread,{topicId:val(f,'topicId'),author:val(f,'author').trim()}));
   let loading=false,hasMore=tail.more;
   const append=async()=>{
@@ -1005,13 +1005,14 @@ async function studyCompare(){
  }catch(e){toast(e.message)}
 }
 function studyEventLabel(e){
+ if(e.type==='node'&&e.action==='create')return ({topic:'פתיחת סוגיא',chapter:'פתיחת פרק',branch:'פתיחת ענף'})[e.kind]||'פתיחת פריט';
  const types={position:'עמדה',comment:'תגובה',summary:'תמצית',editorial:'תקציר',node:'מבנה הסוגיה',resource:'ראיה או מפת שיטות',proof:'פלפול על ראיה'};
  const actions={create:'נוסף',edit:'נערך',hide:'הוסר',restore:'הושב',delete:'נמחק',redact:'הוסרו קטעים','author-delete':'נמחק בידי הכותב'};
  return (types[e.type]||e.type)+' · '+(actions[e.action]||e.action);
 }
 function studyEventRow(e){
  if(['redact','delete','hide','restore'].includes(e.action))return '';
- return `<div class="study-event ${e.unread?'study-unread':''}"><div><strong>${esc(e.title)}</strong><small>${esc(studyEventLabel(e))} · ${esc(e.actor)} · ${esc(fmt(e.date))}</small></div><div class="study-buttons">${e.action==='author-delete'?'':`<button class="mini-btn" data-event-nav="${esc(e.id)}">לפתיחה</button>`}<button class="mini-btn" data-event-hist="${esc(e.id)}">גרסאות</button>${reportLink(e.type==='editorial'?'node':e.type,e.type==='editorial'?e.nodeId:e.entityId)}</div></div>`;
+ return `<div class="study-event ${e.unread?'study-unread':''}"><div><strong>${esc(e.title)}</strong><small>${esc(studyEventLabel(e))} · ${esc(e.actor)} · ${esc(fmt(e.date))}</small></div><div class="study-buttons">${e.action==='author-delete'?'':`<button class="mini-btn" data-event-nav="${esc(e.id)}">לפתיחה</button>`}${e.type==='node'&&e.action==='create'?'':`<button class="mini-btn" data-event-hist="${esc(e.id)}">גרסאות</button>`}${reportLink(e.type==='editorial'?'node':e.type,e.type==='editorial'?e.nodeId:e.entityId)}</div></div>`;
 }
 function latestEventMarkup(e){
  const topicLine=e.topicTitle&&e.topicTitle!==e.title?`<div class="muted latest-topic">${esc(e.topicTitle)}</div>`:'';
