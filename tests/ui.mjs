@@ -21,7 +21,11 @@ async function verifyEmail(page,email){
  await page.locator('#emailActionDone').click();await page.locator('#close').click();
 }
 try{
- await owner.goto(base);await expect(owner.locator('.seal .book-emblem')).toBeVisible();await expect(owner.locator('.seal')).not.toContainText('ב״מ');await owner.locator('#account').click();
+ await owner.goto(base);await expect(owner.locator('.seal .book-emblem')).toBeVisible();await expect(owner.locator('.seal')).not.toContainText('ב״מ');await owner.locator('#latestAll').click();
+ await expect(owner.locator('#modalTitle')).toHaveText('מה נתחדש בבית המדרש');
+ await expect(owner.locator('#latestRows')).toBeVisible();
+ await owner.locator('#close').click();
+ await owner.locator('#account').click();
  await owner.locator('[name=name]').fill('עורך הבדיקה');
  await owner.locator('[name=email]').fill('ui-owner@example.test');
  await owner.locator('[name=adminCode]').fill(setupCode);
@@ -30,6 +34,15 @@ try{
  await owner.locator('#authForm [type=submit]').click();await owner.locator('#registrationDone').click();
  await expect(owner.locator('#resendEmail')).toBeVisible();
  await verifyEmail(owner,'ui-owner@example.test');
+ await owner.goto(base);
+ await owner.locator('#latestAll').click();
+ await expect(owner.locator('#modalTitle')).toHaveText('מה נתחדש בבית המדרש');
+ await expect(owner.locator('#latestRows')).toBeVisible();
+ await owner.locator('#latestMode').click();
+ await expect(owner.locator('#latestMode')).toHaveText('כל השינויים');
+ await owner.locator('#latestMode').click();
+ await expect(owner.locator('#latestMode')).toHaveText('מאז העיון האחרון');
+ await owner.locator('#close').click();
  await owner.goto(base+'/#'+tid+'/'+bid);await owner.locator('#write').click();
  await owner.locator('[name=thesis]').fill('עמדת בדיקה מתוך ממשק האתר');
  await owner.locator('#posForm [type=submit]').click();

@@ -512,7 +512,10 @@ function editProofReply(r,p){
 }
 async function latestStudy(before=null,unread=false){
  try{
-  const r=await api('community/latest?'+(before?'before='+before+'&':'')+(unread?'unread=1':''));
+  const params=new URLSearchParams();
+  if(Number.isSafeInteger(before)&&before>0)params.set('before',String(before));
+  if(unread===true)params.set('unread','1');
+  const r=await api('community/latest'+(params.size?'?'+params.toString():''));
   modal('מה נתחדש בבית המדרש',`<div class="study-buttons">${me?studyButton('latestMode',unread?'כל השינויים':'מאז העיון האחרון'):''}${me&&r.cursor>0?studyButton('markLatest','סימון עד כאן כנקראו'):''}</div><p class="muted">פרסומים ועריכות בכל הסוגיות${unread?' שטרם סימנתם כנקראו':''}. למעקב לפי העדפותיכם ראו התראות.</p><div id="latestRows">${r.events.map(studyEventRow).join('')||'<p>אין שינויים בתחום זה.</p>'}</div>${r.more?studyButton('latestPrevious','שינויים קודמים'):''}`);wireStudyEvents(r.events,$('#latestRows'));
   if($('#latestPrevious'))$('#latestPrevious').onclick=()=>latestStudy(r.events.at(-1).id,unread);
   if($('#latestMode'))$('#latestMode').onclick=()=>latestStudy(null,!unread);
@@ -597,7 +600,7 @@ function renderHome(){
  $('#topics').innerHTML='';$('#sidebar').innerHTML='';$('#rail').innerHTML='';
  $('#main').innerHTML=`<section class="paper home-intro"><div class="kicker">בית מדרש של לומדים</div><h1>בית המדרש הערוך</h1><p>מקום לבירור סוגיות בהלכה כסדרן — לשון המקורות, ראיות, דחיות ותמציות השיטות.</p><div class="study-buttons"><button class="btn" id="newTopic">＋ פתיחת סוגיה חדשה</button><button class="btn outline" id="latestAll">מה נתחדש</button>${me?'<button class="btn outline" id="homePersonal">הסוגיות שלי</button><button class="btn outline" id="studyInbox">התראות</button>':'<button class="btn outline" id="homeJoin">הרשמה להשתתפות</button>'}</div></section><section class="home-directory"><div class="sectiontitle"><h2>בחרו סוגיה לעיון</h2><span class="muted">${data.topics.length} סוגיות</span></div><label class="field">סינון סוגיות<input id="homeFilter" type="search" value="${esc(homeQuery)}" placeholder="שם הסוגיה או נושא הבירור"></label><div class="home-grid">${visible.map(t=>{const n=studyNodes.find(x=>x.id===t.id);return `<button class="paper home-topic" data-home-topic="${esc(t.id)}"><span class="kicker">${esc(n?.creator?'מייסד: '+n.creator:'סוגיה פתוחה')}</span><h3>${esc(t.title)}</h3><p>${esc((t.intro||'').slice(0,200))}${(t.intro||'').length>200?'…':''}</p><span class="muted">${t.chaptersCount??t.chapters.length} פרקים · ${t.branchesCount??flat(t).length} ענפים</span><b class="home-link">לפתיחת הסוגיה ←</b></button>`}).join('')||'<p class="muted">אין סוגיות מתאימות.</p>'}</div><div class="study-buttons">${homePage?studyButton('homePrevious','סוגיות קודמות'):''}${homePage<maxPage?studyButton('homeNext','סוגיות נוספות'):''}</div></section>`;
  $('#homeFilter').oninput=e=>{const q=e.target.value;homeQuery=q;homePage=0;renderHome();const input=$('#homeFilter');input.focus();input.setSelectionRange(q.length,q.length)};if($('#homePrevious'))$('#homePrevious').onclick=()=>{homePage--;renderHome()};if($('#homeNext'))$('#homeNext').onclick=()=>{homePage++;renderHome()};
- $('#newTopic').onclick=()=>quickStructure('topic');$('#latestAll').onclick=latestStudy;
+ $('#newTopic').onclick=()=>quickStructure('topic');$('#latestAll').onclick=()=>latestStudy();
  $$('[data-home-topic]').forEach(b=>b.onclick=()=>select(b.dataset.homeTopic));
  if($('#homeJoin'))$('#homeJoin').onclick=()=>auth('register');
  if($('#homePersonal'))$('#homePersonal').onclick=personalStudy;
