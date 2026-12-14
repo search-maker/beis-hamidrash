@@ -169,9 +169,11 @@ async function api(req, env) {
       const timeout=setTimeout(()=>controller.abort(),6500);
       let upstream;
       try{
-        const request=new Request(target,{redirect:'error',signal:controller.signal,headers:{Accept:'application/json'}});
+        const request=new Request(target,{redirect:'manual',signal:controller.signal,headers:{Accept:'application/json'}});
         upstream=env.SOURCE_TEST_SERVICE?await env.SOURCE_TEST_SERVICE.fetch(request):await fetch(request);
       }finally{clearTimeout(timeout);}
+      // Never follow an upstream redirect, including redirects to untrusted hosts.
+      if(upstream.status>=300&&upstream.status<400) return json({paragraphs:[],reason:'upstream-redirect'});
       if(!upstream.ok) return json({paragraphs:[],reason:'upstream-status'});
       const data=await upstream.json();
       const v=data.versions?.find(v=>/^(?:public domain|public-domain|cc0|cc0 1\.0)$/i.test(String(v.license||'').trim())&&v.language==='he');

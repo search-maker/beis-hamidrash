@@ -12,6 +12,7 @@ export async function createFixture(options={}) {
    if(url.hostname!=='www.sefaria.org')return new Response('Unexpected source host',{status:500});
    const path=decodeURIComponent(url.pathname);
    if(path==='/api/v3/texts/Bava_Metzia.71b')return Response.json({heRef:'בבא מציעא עא ע״ב',versions:[{language:'he',license:'Public Domain',versionTitle:'Test fixture',text:['לשון מקור לצורך הבדיקה בלבד.']}]});
+   if(path==='/api/v3/texts/Bava_Metzia.73b')return new Response(null,{status:302,headers:{Location:'https://example.invalid/blocked'}});
    if(path==='/api/v3/texts/Bava_Metzia.72b')return Response.json({versions:[{language:'he',license:'All rights reserved',versionTitle:'Restricted',text:['Restricted text']}]});
    return Response.json({versions:[]});
   },ASSETS:async req=>{

@@ -14,6 +14,9 @@ test('source preview endpoint retrieves only explicitly open Hebrew editions',as
  const restricted=await request('Bava Metzia.72b');
  assert.deepEqual(restricted.data.paragraphs,[]);
  assert.equal(restricted.data.reason,'no-open-version');
+ const redirect=await request('Bava Metzia.73b');
+ assert.deepEqual(redirect.data.paragraphs,[]);
+ assert.equal(redirect.data.reason,'upstream-redirect');
  const invalid=await request('https://example.com/evil');
  assert.equal(invalid.status,400);
 });
