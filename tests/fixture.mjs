@@ -7,17 +7,20 @@ export async function createFixture(options={}) {
  const mf=new Miniflare(convertV4MiniflareOptions({
   modules:true,scriptPath:'dist/worker.js',compatibilityDate:'2026-12-01',d1Databases:{DB:'test-db'},
   bindings:{ADMIN_SETUP_CODE:setupCode,BREVO_API_KEY:'test-only-mail-key',MAIL_FROM:'forum@example.test',APP_ORIGIN:'https://example.test',...(options.bindings||{})},
-  serviceBindings:{ASSETS:async req=>{
+  serviceBindings:{SOURCE_TEST_SERVICE:async req=>{
+   const url=new URL(req.url);
+   if(url.hostname!=='www.sefaria.org')return new Response('Unexpected source host',{status:500});
+   const path=decodeURIComponent(url.pathname);
+   if(path==='/api/v3/texts/Bava_Metzia.71b')return Response.json({heRef:'בבא מציעא עא ע״ב',versions:[{language:'he',license:'Public Domain',versionTitle:'Test fixture',text:['לשון מקור לצורך הבדיקה בלבד.']}]});
+   if(path==='/api/v3/texts/Bava_Metzia.72b')return Response.json({versions:[{language:'he',license:'All rights reserved',versionTitle:'Restricted',text:['Restricted text']}]});
+   return Response.json({versions:[]});
+  },ASSETS:async req=>{
    const path=new URL(req.url).pathname, files={'/':['index.html','text/html; charset=utf-8'],'/app.js':['app.js','text/javascript; charset=utf-8'],'/torah-refs.js':['torah-refs.js','text/javascript; charset=utf-8'],'/favicon.svg':['favicon.svg','image/svg+xml']};
    if(!Object.hasOwn(files,path)) return new Response('Not found',{status:404});
    const [file,type]=files[path];return new Response(readFileSync('public/'+file),{headers:{'Content-Type':type}});
   }},
   outboundService:async req=>{
    const url=new URL(req.url);
-    if(url.hostname==='www.sefaria.org'&&url.pathname.startsWith('/api/v3/texts/')){
-      if(decodeURIComponent(url.pathname)==='/api/v3/texts/Bava_Metzia.71b')return Response.json({heRef:'בבא מציעא עא ע״ב',versions:[{language:'he',license:'Public Domain',versionTitle:'Test fixture',text:['לשון מקור לצורך הבדיקה בלבד.']}]});
-      return Response.json({versions:[]});
-    }
     if(url.hostname!=='api.brevo.com')return new Response('Unexpected outbound request',{status:500});
    const message=await req.json();mails.push(message);
    if(options.failMail?.(message)) return Response.json({error:'test failure'},{status:503});
