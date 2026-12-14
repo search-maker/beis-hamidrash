@@ -4,7 +4,7 @@ import { commentVisible } from './community.js';
 import { factorSecret, encryptFactor, otpStep, recoverySet, consumeFactor } from './totp.js';
 import { attachmentRoutes, attachmentsApi } from './attachments.js';
 import { privateRoutes, privateApi } from './private.js';
-import { validSourceRef, activeOtzaria, otzariaPreview } from './otzaria.js';
+import { validSourceRef, isLibraryRef, activeOtzaria, otzariaPreview, libraryCatalog } from './otzaria.js';
 
 const SESSION_SECONDS = 7 * 86400;
 const ITERATIONS = 100000; // Workers Web Crypto supports up to 100,000 PBKDF2 iterations.
@@ -159,6 +159,13 @@ async function api(req, env) {
   const url = new URL(req.url), path = url.pathname.slice(5), method = req.method, db = env.DB;
   if (!db) fail(503, 'מסד הנתונים אינו מוגדר.');
 
+  if(path==='source-library'){
+    if(method!=='GET')fail(405,'שיטת בקשה אינה נתמכת.');
+    const q=(url.searchParams.get('q')||'').trim().normalize('NFC');
+    if(q.length>100)fail(400,'חיפוש ארוך מדי.');
+    await rate(db,'source-library:'+await sha(req.headers.get('CF-Connecting-IP')||'local'),30,60);
+    return json(await libraryCatalog(db,q));
+  }
   if(path==='source-preview'){
     if(method!=='GET')fail(405,'שיטת בקשה אינה נתמכת.');
     const ref=url.searchParams.get('ref')||'';
@@ -166,6 +173,7 @@ async function api(req, env) {
     await rate(db,'source-preview:'+await sha(req.headers.get('CF-Connecting-IP')||'local'),30,60);
     const licensed=await otzariaPreview(db,ref);
     if(licensed)return json(licensed);
+    if(isLibraryRef(ref))return json({paragraphs:[],reason:'not-authorized'});
     try{
       const target='https://www.sefaria.org/api/v3/texts/'+encodeURIComponent(ref.replace(/ /g,'_'))+'?version=hebrew&return_format=text_only&fill_in_missing_segments=0';
       const controller=new AbortController();

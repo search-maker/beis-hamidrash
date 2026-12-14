@@ -1447,3 +1447,23 @@ notice('טוען את בית המדרש…');label();
 (async()=>{try{await refreshMe();await loadStudyTree();}finally{booting=false;fromHash();label();if(preview)notice('תוכן בית המדרש זמין באתר המחובר לשרת.');updateStudyBadge()}})().catch(e=>{notice('אירעה תקלה בטעינת האתר. נסו לרענן את הדף.');console.error(e)});
 setInterval(()=>{if(!document.hidden){updateStudyBadge();updatePrivateBadge();updateAdminBadge()}},30000);
 })();
+
+async function showSourceLibrary(){
+ modal('ספריית המקורות','<form id="librarySearch" class="formgrid"><label>שם הספר<input name="query" maxlength="100"></label><button class="btn" type="submit">חיפוש</button></form><div id="libraryResults" aria-live="polite"></div>');
+ const form=document.querySelector('#librarySearch'),results=document.querySelector('#libraryResults');
+ let seq=0;
+ const search=async()=>{const generation=++seq;results.textContent='טוען…';try{
+ const data=await api('source-library?q='+encodeURIComponent(form.elements.query.value));
+ if(generation!==seq||!results.isConnected)return;
+ results.replaceChildren();
+ if(!data.active){results.textContent='הספרייה טרם הופעלה.';return;}
+ for(const book of data.books){const link=document.createElement('a');link.href='#';link.className='torah-reference';link.dataset.torahRef=book.ref;link.textContent=book.title;const p=document.createElement('p');p.append(link);results.append(p);}
+ if(!data.books.length)results.textContent='לא נמצאו ספרים.';
+ if(data.more){const p=document.createElement('p');p.textContent='מוצגות 50 תוצאות. יש לצמצם את החיפוש.';results.append(p);}
+ }catch(e){if(generation===seq)results.textContent=e.message}};
+ form.onsubmit=e=>{e.preventDefault();search()};search();
+}
+document.addEventListener('DOMContentLoaded',async()=>{
+ const button=document.querySelector('#sourceLibrary');if(!button)return;
+ try{const result=await api('source-library?q=');if(result.active){button.hidden=false;button.onclick=showSourceLibrary;}}catch{}
+});

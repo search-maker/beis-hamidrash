@@ -28,3 +28,12 @@ JSON shape (illustration only; no real approvals or sources):
  ]
 }
 ```
+
+## Staged archive importer (branch otzaria-approved-import)
+The published archive is large; confirm Cloudflare D1 capacity for the **uncompressed permitted subset**, backup implications and costs before staging. This branch does not provision paid storage or download licensed assets. Prefer dedicated storage if the approved corpus exceeds available capacity.
+
+After permission, obtain the exact approved archive and its SHA-256 digest. Create a private JSON manifest with the existing approval fields, plus `archiveSha256` and per-book `path`, `sha256`, `title`, `version`, `license`, `attribution`, `redistributionEvidence`, `redistributionAllowed:true`, `private:false`, and optional `references` mapping a canonical citation to a reviewed inclusive 1-based line range. Only exact allowlisted UTF-8 TXT files are read. No guessing source origins from filenames; no private material and no unapproved archives. Other formats, markup fidelity, links and footnotes are not automatically imported.
+
+Run `python3 scripts/import-approved-archive.py /private/archive.zip /private/approved.json /private/new-output`. It emits small inactive SQL batches and checksums with a completion report only after successful processing. Review book permissions, displayed text and citation maps. Run `node scripts/activate-approved-archive.mjs /private/new-output --stage`, confirm counts and capacity, then `node scripts/activate-approved-archive.mjs /private/new-output --activate`. The command refuses to activate if another release is active or counts differ; inspect the returned active flag. Never store the archive, manifest or generated files in this public repository. Partial import is not active, and requires cleanup before a fresh attempt.
+
+The new library browser exposes only active books, searchable by title and readable in small chunks; canonical reference lookup is available where a mapping was supplied. It is not a full-text search engine. All pages retain attribution. The synthetic fixture exercises the import and exclusion rules: `python3 tests/approved-archive-test.py`.
