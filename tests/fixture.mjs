@@ -5,7 +5,7 @@ export const mailboxes=new WeakMap();
 export async function createFixture(options={}) {
  const mails=[];
  const mf=new Miniflare(convertV4MiniflareOptions({
-  modules:true,scriptPath:'dist/worker.js',compatibilityDate:'2026-12-01',d1Databases:{DB:'test-db'},
+  modules:true,scriptPath:'dist/worker.js',compatibilityDate:'2026-12-01',d1Databases:{DB:'test-db'},r2Buckets:{OTZARIA_BOOKS:'test-books'},
   bindings:{ADMIN_SETUP_CODE:setupCode,BREVO_API_KEY:'test-only-mail-key',MAIL_FROM:'forum@example.test',APP_ORIGIN:'https://example.test',...(options.bindings||{})},
   serviceBindings:{SOURCE_TEST_SERVICE:async req=>{
    const url=new URL(req.url);

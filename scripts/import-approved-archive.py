@@ -2,6 +2,7 @@
 Never downloads, extracts, commits, or publishes anything. Python 3 standard library.
 """
 import argparse
+import gzip
 import hashlib
 import json
 import os
@@ -87,6 +88,8 @@ def run(archive, manifest, output):
     # Require a new private output directory. Never overwrite or resume partial output.
     output.mkdir(mode=0o700, parents=False, exist_ok=False)
     count, part, pending, size = 0, 0, [], 0
+    objects = {}
+    (output / 'objects').mkdir(mode=0o700)
     def flush():
         nonlocal part,pending,size
         if not pending:
@@ -150,7 +153,18 @@ def run(archive, manifest, output):
                 if ref in seen_refs or not paragraphs:
                     raise ValueError("Duplicate or empty reference")
                 seen_refs.add(ref)
-                insert("otzaria_passages","release_id,book_id,ref,title,version,paragraphs",[release,book_id,ref,heading,version,json.dumps(paragraphs,ensure_ascii=False,separators=(",",":"))])
+                payload = json.dumps(paragraphs,ensure_ascii=False,separators=(",",":")).encode("utf-8")
+                if len(payload)>100000:
+                    raise ValueError("Passage exceeds reader limit")
+                compressed = gzip.compress(payload,mtime=0)
+                digest = hashlib.sha256(compressed).hexdigest()
+                key = f"otzaria/{release}/{digest}.json.gz"
+                if digest not in objects:
+                    path = output / "objects" / (digest+".json.gz")
+                    with os.fdopen(os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600),"wb") as f:
+                        f.write(compressed)
+                    objects[digest] = {"sha256":digest,"bytes":len(compressed)}
+                insert("otzaria_passages","release_id,book_id,ref,title,version,paragraphs,object_key,object_sha256",[release,book_id,ref,heading,version,"[]",key,digest])
                 count+=1
             for i, group in enumerate(book_pages,1):
                 passage(f"Otzaria.{book_id}.{i}",f"{title} — {i}/{len(book_pages)}",group)
@@ -167,7 +181,7 @@ def run(archive, manifest, output):
                 passage(ref,title,group)
     flush()
     # Written only after every book succeeds; activation script refuses incomplete output.
-    report={"releaseId":release,"archiveSha256":expected,"books":len(books),"passages":count,"batches":[{"name":f"{i:06d}.sql","sha256":filehash(output/f"{i:06d}.sql")} for i in range(1,part+1)]}
+    report={"releaseId":release,"archiveSha256":expected,"books":len(books),"passages":count,"objects":list(objects.values()),"compressedBytes":sum(x["bytes"] for x in objects.values()),"batches":[{"name":f"{i:06d}.sql","sha256":filehash(output/f"{i:06d}.sql")} for i in range(1,part+1)]}
     with os.fdopen(os.open(output/"complete.json",os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600),"w",encoding="utf-8") as f:
         json.dump(report,f,indent=2)
     return report

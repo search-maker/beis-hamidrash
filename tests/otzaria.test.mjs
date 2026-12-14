@@ -6,7 +6,7 @@ test('Otzaria is fail-closed; only the active, individually authorized release i
  const preview=async ref=>(await mf.dispatchFetch('https://example.test/api/source-preview?ref='+encodeURIComponent(ref))).json();
  await db.prepare("INSERT INTO otzaria_releases(release_id,permission_ref,netfree_verified,active) VALUES('test-release','test permission','test NetFree',0)").run();
  await db.prepare("INSERT INTO otzaria_books(release_id,book_id,redistribution_evidence,license,attribution) VALUES('test-release','test-book','test authorization','Test license','Test attribution')").run();
- await db.prepare("INSERT INTO otzaria_passages VALUES('test-release','test-book','Bava Metzia.71b','test title','test edition',?)").bind(JSON.stringify(['test-only text'])).run();
+ await db.prepare("INSERT INTO otzaria_passages(release_id,book_id,ref,title,version,paragraphs) VALUES('test-release','test-book','Bava Metzia.71b','test title','test edition',?)").bind(JSON.stringify(['test-only text'])).run();
  assert.equal((await preview('Bava Metzia.71b')).provider,'sefaria');
  await db.prepare("UPDATE otzaria_releases SET active=1 WHERE release_id='test-release'").run();
  const result=await preview('Bava Metzia.71b');
@@ -39,4 +39,23 @@ test('source correction queues only the agreed recipients and no account details
  assert.deepEqual(rows.map(r=>r.recipient),['corrections@sefaria.org','corrections@sefaria.org','otzaria.1@gmail.com']);
  assert(rows.every(r=>!r.body.includes(email)&&r.body.includes('Bava Metzia.71b')));
  assert.equal((await post('source-correction',payload)).status,429);
+});
+
+test('private R2 objects are fetched only for active indexed references and verified',async t=>{
+ const {mf,db}=await createFixture();t.after(()=>mf.dispose());
+ const bucket=await mf.getR2Bucket('OTZARIA_BOOKS');
+ const bytes=new Uint8Array(await new Response(new Blob([JSON.stringify(['R2 fixture'])]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer());
+ const hash=Buffer.from(await crypto.subtle.digest('SHA-256',bytes)).toString('hex');
+ const key='otzaria/test-r2/'+hash+'.json.gz';
+ await bucket.put(key,bytes);
+ await db.prepare("INSERT INTO otzaria_releases(release_id,permission_ref,netfree_verified,active) VALUES('test-r2','test permission','test NetFree',0)").run();
+ await db.prepare("INSERT INTO otzaria_books(release_id,book_id,redistribution_evidence,license,attribution,title,page_count) VALUES('test-r2','0123456789abcdef0123456789abcdef','test','test','test','test',1)").run();
+ const ref='Otzaria.0123456789abcdef0123456789abcdef.1';
+ await db.prepare("INSERT INTO otzaria_passages(release_id,book_id,ref,title,version,paragraphs,object_key,object_sha256) VALUES('test-r2','0123456789abcdef0123456789abcdef',?,'test','test','[]',?,?)").bind(ref,key,hash).run();
+ const preview=async()=>(await mf.dispatchFetch('https://example.test/api/source-preview?ref='+ref)).json();
+ assert.deepEqual((await preview()).paragraphs,[]);
+ await db.prepare("UPDATE otzaria_releases SET active=1 WHERE release_id='test-r2'").run();
+ assert.deepEqual((await preview()).paragraphs,['R2 fixture']);
+ await bucket.put(key,'tampered');
+ assert.deepEqual((await preview()).paragraphs,[]);
 });

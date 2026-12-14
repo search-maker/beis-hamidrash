@@ -1,3 +1,4 @@
+import gzip
 import hashlib
 import importlib.util
 import json
@@ -28,7 +29,7 @@ class TestArchive(unittest.TestCase):
             self.assertEqual(result["books"],1)
             self.assertEqual(result["passages"],2)
             db=sqlite3.connect(":memory:")
-            for name in ["0019_otzaria_sources.sql","0020_otzaria_catalog.sql"]:
+            for name in ["0019_otzaria_sources.sql","0020_otzaria_catalog.sql","0021_otzaria_r2.sql"]:
                 db.executescript((ROOT/"migrations"/name).read_text())
             for b in result["batches"]:
                 sql=(out/b["name"]).read_text()
@@ -36,6 +37,11 @@ class TestArchive(unittest.TestCase):
                 db.executescript(sql)
             self.assertEqual(db.execute("SELECT active FROM otzaria_releases").fetchone()[0],0)
             self.assertEqual(db.execute("SELECT count(*) FROM otzaria_books").fetchone()[0],1)
+            for obj in result["objects"]:
+                path=out/"objects"/(obj["sha256"]+".json.gz")
+                self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(),obj["sha256"])
+                self.assertNotIn(b"SECRET TEST",gzip.decompress(path.read_bytes()))
+            self.assertEqual(db.execute("SELECT count(*) FROM otzaria_passages WHERE paragraphs='[]' AND object_key IS NOT NULL").fetchone()[0],2)
             data["books"][0]["private"]=True
             m.write_text(json.dumps(data),encoding="utf8")
             with self.assertRaises(ValueError):

@@ -1,39 +1,17 @@
-# Otzaria activation — disabled until approval
+# Otzaria activation — no books bundled
 
-This is an independently implemented, exact-reference adapter. No Otzaria books, metadata, software or written permission are bundled. Sefaria remains available as before. The site displays the required Otzaria attribution plus each edition's attribution and license. No approved source text is copied into forum posts by the lookup toolbar.
+The production site can deploy this independent code **before** permission, with no active release. Existing Sefaria remains available. No Otzaria book, metadata or permission is included. Only after written approval, NetFree access verification, non-commercial confirmation and edition-specific permissions may an operator prepare a private archive.
 
-## Activation checklist
+## R2 storage
 
-1. Obtain express written permission for public use from Otzaria; confirm allowed source editions and any additional obligations (including share-alike, redistribution and attribution). Confirm NetFree access to https://beis-hamidrash.pages.dev/ from a NetFree-filtered connection and keep evidence. No advertising, fees or commercial use.
-2. With the authorized export format, normalize **only explicitly approved** editions into a private JSON file (not in this public repository). The sample below contains no books; it is a schema illustration, not a valid approval.
-3. Use `node scripts/prepare-otzaria.mjs approved.json import.sql`. Review the generated inactive release; keep SQL and private approval correspondence out of Git. Import via `npx wrangler d1 execute DB --remote --file /private/path/import.sql`. For large libraries use reviewed batches respecting D1 import limits; do not activate partial imports.
-4. Verify expected passage counts, book permissions, matching normalized references, license obligations, and the correction-email routing agreed with the providers. Then activate only the exact release after verifying its contents:
-   `npx wrangler d1 execute DB --remote --command "UPDATE otzaria_releases SET active=0 WHERE active=1; UPDATE otzaria_releases SET active=1 WHERE release_id='APPROVED_RELEASE_ID' AND EXISTS (SELECT 1 FROM otzaria_passages WHERE release_id='APPROVED_RELEASE_ID');"`
-   Use an actual existing release ID verified beforehand. Deactivate immediately if permission changes: `UPDATE otzaria_releases SET active=0 WHERE active=1;`
-5. Check the reader and lookup on the deployed site with an approved source and a missing source. Corrections by approved accounts are queued via the existing mail outbox; Sefaria receives reports now, and both Sefaria and Otzaria receive reports after activation. Confirm with both projects that these recipients and report routing are appropriate. Reports do not include account information; users are instructed not to include personal details. The system does not edit book texts.
+The deployment script checks the dedicated Standard R2 bucket `beis-hamidrash-otzaria`, creates it if R2 access already exists and binds it as `OTZARIA_BOOKS`. If R2 is not accessible, the site can deploy without the binding; no billing subscription is enabled by the script. Keep the bucket private (no r2.dev or custom domain). Check account-wide R2 usage, available D1 space for index rows and token permissions. The script limits a release to 8 GB compressed and 800,000 objects as a conservative guard, not a guarantee of zero billing. No book text is stored in D1 in the archive path.
 
-Every new release requires renewed explicit review of its allowed editions. No upstream automatic downloads, wildcard permissions, or metadata copying. Entries outside the active release cannot be served. Existing Sefaria fallback is independent. The current parser supports the refs described in source-references.md; mapping the actual Otzaria export and expanding recognition to its complete catalog require the approved schema/data. Full-text library search and a native Otzaria plugin are not implemented here.
+## After approval
 
-JSON shape (illustration only; no real approvals or sources):
-```json
-{
- "releaseId":"REPLACE_WITH_PINNED_RELEASE",
- "writtenPermission":false,
- "netfreeConfirmed":false,
- "nonCommercial":true,
- "permissionRef":"",
- "netfreeEvidence":"",
- "books":[
-  {"id":"","redistributionAllowed":false,"private":true,"redistributionEvidence":"","license":"","attribution":"","passages":[{"ref":"Bava Metzia.71b","title":"","version":"","paragraphs":[]}]}
- ]
-}
-```
+1. Obtain the exact approved ZIP and pin its SHA-256. Build a private JSON manifest with `releaseId`, `archiveSha256`, `writtenPermission:true`, `netfreeConfirmed:true`, `nonCommercial:true`, `permissionRef`, `netfreeEvidence`, and `books`. Each book requires exact `path`, `sha256`, `title`, `version`, `license`, `attribution`, `redistributionEvidence`, `redistributionAllowed:true`, `private:false`; optional `references` maps canonical references to reviewed inclusive 1-based line ranges. Verify licensing obligations (including copyleft, attribution and other report recipients). Do not infer permission from folder names. Confirm the exact archive format first.
+2. Run `python3 scripts/import-approved-archive.py /private/archive.zip /private/approved.json /private/new-output`. Only approved UTF-8 TXT entries are read. Each text chunk is compressed and content-addressed; duplicate chunks share objects. SQL contains only the inactive reference index and license metadata. Review the completion manifest, counts, storage estimate and source alignment.
+3. Ensure the worker has the private R2 binding; use authenticated `CLOUDFLARE_API_TOKEN` with D1 and R2 permissions. Run `node scripts/activate-approved-archive.mjs /private/new-output --stage` to upload objects and stage the index. Then `node scripts/activate-approved-archive.mjs /private/new-output --activate` checks all objects and index counts before activating. It refuses to replace an existing active release. Inspect the active flag and test the reader. If an import failed, do not activate; use a fresh release ID or clean up the inactive import after review. No automatic merge or activation on receipt of permission.
+4. Confirm source corrections routing with both providers. Reports are queued without account details. Exact Otzaria attribution and edition attribution appear on each passage.
+5. To deactivate, run `UPDATE otzaria_releases SET active=0 WHERE active=1;` against D1. R2 objects remain private; delete expired inactive releases separately after checking retention rights.
 
-## Staged archive importer (branch otzaria-approved-import)
-The published archive is large; confirm Cloudflare D1 capacity for the **uncompressed permitted subset**, backup implications and costs before staging. This branch does not provision paid storage or download licensed assets. Prefer dedicated storage if the approved corpus exceeds available capacity.
-
-After permission, obtain the exact approved archive and its SHA-256 digest. Create a private JSON manifest with the existing approval fields, plus `archiveSha256` and per-book `path`, `sha256`, `title`, `version`, `license`, `attribution`, `redistributionEvidence`, `redistributionAllowed:true`, `private:false`, and optional `references` mapping a canonical citation to a reviewed inclusive 1-based line range. Only exact allowlisted UTF-8 TXT files are read. No guessing source origins from filenames; no private material and no unapproved archives. Other formats, markup fidelity, links and footnotes are not automatically imported.
-
-Run `python3 scripts/import-approved-archive.py /private/archive.zip /private/approved.json /private/new-output`. It emits small inactive SQL batches and checksums with a completion report only after successful processing. Review book permissions, displayed text and citation maps. Run `node scripts/activate-approved-archive.mjs /private/new-output --stage`, confirm counts and capacity, then `node scripts/activate-approved-archive.mjs /private/new-output --activate`. The command refuses to activate if another release is active or counts differ; inspect the returned active flag. Never store the archive, manifest or generated files in this public repository. Partial import is not active, and requires cleanup before a fresh attempt.
-
-The new library browser exposes only active books, searchable by title and readable in small chunks; canonical reference lookup is available where a mapping was supplied. It is not a full-text search engine. All pages retain attribution. The synthetic fixture exercises the import and exclusion rules: `python3 tests/approved-archive-test.py`.
+Never commit the archive, private manifests, generated output or keys. The browser supports title search and paginated plain text, plus manually verified canonical mappings; full-text search, full typography, PDFs, links, footnotes and a native Otzaria plugin remain separate work.
