@@ -259,7 +259,12 @@ try{
  await member.locator('#adminLogin').click();
  await member.locator('[name=handle]').fill(memberHandle);await member.locator('[name=password]').fill('New-UI-password-123');
  await member.locator('#authForm [type=submit]').click();await expect(member.locator('#adminPanel')).toContainText('בקשות הרשמה ומשתתפים');
- await owner.locator('#close').click();mkdirSync('test-results',{recursive:true});await owner.screenshot({path:'test-results/desktop.png',fullPage:true});await member.screenshot({path:'test-results/mobile.png',fullPage:true});
+ await owner.locator('#close').click();
+ await owner.locator('#account').click();await owner.locator('#readerViewStart').click();
+ await expect(owner.locator('#readerViewBar')).toBeVisible();await expect(owner.locator('#adminAccess')).toBeHidden();
+ await owner.locator('#readerViewEnd').click();
+ await expect(owner.locator('#readerViewBar')).toBeHidden();await expect(owner.locator('#adminAccess')).toBeVisible();
+ mkdirSync('test-results',{recursive:true});await owner.screenshot({path:'test-results/desktop.png',fullPage:true});await member.screenshot({path:'test-results/mobile.png',fullPage:true});
  assert.deepEqual(errors,[]);
  console.log('UI passed: registration and email verification, approval emails, additional admin appointment, content and history, mobile layout, email password reset. No real messages sent.');
 }catch(e){mkdirSync('test-results',{recursive:true});for(const [label,p] of [['owner',owner],['member',member]]){try{console.log(label,'URL:',p.url(),'modal:',await p.locator('#modalTitle').textContent(),'notice:',await p.locator('#systemNotice').textContent());await p.screenshot({path:'test-results/'+label+'-failure.png',fullPage:true})}catch{}}throw e}finally{await browser.close();await mf.dispose();}

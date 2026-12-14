@@ -6,7 +6,7 @@ import { communityRoutes, communityApi, proofVisible, proofView, commentVisible 
 
 export const studyRoutes = {
  ...communityRoutes,...mergeRoutes,
- 'study/tree':'GET','study/directory':'GET','study/structure':'PUT','study/branch-delete':'POST','study/branch-delete-check':'GET','study/audit':'GET','study/metrics':'GET','study/resource':'PUT','study/compare':'GET','study/summaries':'GET',
+ 'study/tree':'GET','study/directory':'GET','study/structure':'PUT','study/branch-delete':'POST','study/branch-delete-check':'GET','study/audit':'GET','study/metrics':'GET','study/questions':'GET','study/resource':'PUT','study/compare':'GET','study/summaries':'GET',
  'study/summary':'PUT','study/delete':'POST','study/edit':'PUT','study/history':'GET','study/restore-version':'PUT','study/activity':'GET',
  'study/watches':'GET','study/watch':'PUT','study/inbox':'GET','study/read':'POST','study/progress':'GET','study/visit':'POST','study/report':'POST','study/reports':'GET','study/report-review':'PUT'
 };
@@ -100,6 +100,14 @@ export async function studyApi(path,{db,user,d,url,env,h}) {
   requireUser(user,true,true);
   const rows=await all(db,"SELECT n.id,json_extract(n.payload,'$.title') AS title,(SELECT COUNT(*) FROM study_nodes b WHERE b.topic_id=n.id AND b.kind='branch' AND b.archived=0) AS branches,(SELECT COUNT(DISTINCT p.user_id) FROM positions p JOIN study_nodes b ON b.id=p.branch_id WHERE b.topic_id=n.id AND b.archived=0 AND p.hidden=0) AS writers,(SELECT MAX(e.created_at) FROM study_events e WHERE e.topic_id=n.id) AS last FROM study_nodes n WHERE n.kind='topic' AND n.archived=0 ORDER BY last DESC LIMIT 500");
   return json({topics:rows});
+ }
+ if(path==='study/questions'){
+  const t=await getTopic();
+  const [nodes,proofs]=await Promise.all([
+   all(db,"SELECT n.id,json_extract(n.payload,'$.title') AS title,COALESCE(ed.questions,json_extract(n.payload,'$.questions'),'[]') AS questions,COALESCE(ed.agreements,json_extract(n.payload,'$.agreements'),'[]') AS agreements FROM study_nodes n LEFT JOIN editorials ed ON ed.branch_id=n.id WHERE n.topic_id=? AND n.kind='branch' AND "+active('n')+" ORDER BY n.rank,n.id LIMIT 1001",t.id),
+   all(db,"SELECT pp.id,pp.resource_id,pp.branch_id,pp.kind,pp.body,u.display_name AS name,json_extract(pr.payload,'$.title') AS title,(SELECT COUNT(*) FROM study_proof_posts ch WHERE ch.parent_id=pp.id AND ch.hidden=0) AS replies FROM study_proof_posts pp JOIN study_resources pr ON pr.id=pp.resource_id JOIN study_nodes pn ON pn.id=pp.branch_id JOIN users u ON u.id=pp.user_id WHERE pn.topic_id=? AND pp.kind IN ('objection','question') AND "+proofVisible('pp','pr','pn')+" ORDER BY pp.created_at DESC,pp.id LIMIT 501",t.id)
+  ]);
+  return json({nodes:nodes.slice(0,1000).map(n=>({...n,questions:JSON.parse(n.questions),agreements:JSON.parse(n.agreements)})),proofs:proofs.slice(0,500),limited:nodes.length>1000||proofs.length>500});
  }
  if(path==='study/structure'){
   requireUser(user,false,true);

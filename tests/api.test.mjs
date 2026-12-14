@@ -930,3 +930,21 @@ test('Author branch removal is conditional, reports remain private, and the acti
  const filtered=await guest.call('community/latest?topicId='+original.topicId+'&author=branch-delete-author');assert.equal(filtered.status,200,JSON.stringify(filtered.data));assert(filtered.data.events.length>0);assert(filtered.data.events.every(x=>x.topicId===original.topicId&&x.actor==='branch-delete-author'));
  assert(!(await guest.call('community/latest')).data.events.some(x=>x.nodeId===id1));
 });
+
+test('Administrator participant view uses ordinary read permissions',async t=>{
+ const {mf}=await instance();t.after(()=>mf.dispose());
+ const owner=client(mf,'192.0.2.230');
+ const o=await owner.call('register','POST',registration('preview-owner',{adminCode:setupCode}));
+ assert.equal(o.status,200);
+ const opt={headers:{'X-Study-Reader-View':'1'}};
+ const view=await owner.call('me','GET',undefined,opt);
+ assert.equal(view.data.readerView,true);
+ assert.equal(view.data.me.role,'member');
+ assert.equal(view.data.me.isOwner,false);
+ for(const path of ['admin','study/tree?all=1','study/audit','study/metrics','study/reports'])assert.equal((await owner.call(path,'GET',undefined,opt)).status,403,path);
+ assert.equal((await owner.call('position','PUT',position(),opt)).status,403);
+ assert.equal((await owner.call('me')).data.me.role,'admin');
+ const questions=await owner.call('study/questions?topicId='+catalog.branches[bid].topicId,'GET',undefined,opt);
+ assert.equal(questions.status,200,JSON.stringify(questions.data));
+ assert(Array.isArray(questions.data.nodes));
+});
