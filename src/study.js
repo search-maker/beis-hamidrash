@@ -8,7 +8,7 @@ export const studyRoutes = {
  ...communityRoutes,...mergeRoutes,
  'study/tree':'GET','study/directory':'GET','study/structure':'PUT','study/branch-delete':'POST','study/branch-delete-check':'GET','study/audit':'GET','study/metrics':'GET','study/questions':'GET','study/resource-delete':'POST','study/resource-delete-check':'GET','study/editorial-delete':'POST','study/node-clear':'POST','study/resource':'PUT','study/compare':'GET','study/summaries':'GET',
  'study/summary':'PUT','study/delete':'POST','study/edit':'PUT','study/history':'GET','study/restore-version':'PUT','study/activity':'GET',
- 'study/watches':'GET','study/watch':'PUT','study/inbox':'GET','study/read':'POST','study/progress':'GET','study/visit':'POST','study/report':'POST','study/reports':'GET','study/report-review':'PUT'
+ 'study/watches':'GET','study/watch':'PUT','study/item-watches':'GET','study/item-watch':'PUT','study/governance':'GET','study/topic-manager':'PUT','study/branch-lock':'PUT','study/report-assign':'PUT','study/inbox':'GET','study/read':'POST','study/progress':'GET','study/visit':'POST','study/report':'POST','study/reports':'GET','study/report-review':'PUT'
 };
 const all=(db,s,...a)=>db.prepare(s).bind(...a).all().then(r=>r.results);
 const first=(db,s,...a)=>db.prepare(s).bind(...a).first();
@@ -17,6 +17,7 @@ const livingEvent="(e.entity_type<>'editorial' OR EXISTS(SELECT 1 FROM editorial
 const publicEvent="e.action NOT IN ('hide','restore','redact','delete') AND e.id>COALESCE((SELECT MAX(x.id) FROM study_events x WHERE x.entity_type=e.entity_type AND x.entity_id=e.entity_id AND x.action IN ('hide','restore','redact','delete')),0) AND (("+livingEvent+") OR (e.action='author-delete' AND ("+active('n')+" OR (e.entity_type='node' AND n.kind='branch' AND NOT EXISTS(SELECT 1 FROM study_nodes a WHERE a.id IN (n.parent_id,n.topic_id) AND a.archived=1)))))";
 const qualifying="(w.level=3 OR (w.level=2 AND e.action IN ('create','restore')) OR (w.level>=1 AND (e.target_user_id=w.user_id OR e.author_id=w.user_id)))";
 const eventVisible=publicEvent;
+const fineMatches="((f.kind='branch' AND (e.node_id=f.target_id OR (e.entity_type='resource' AND EXISTS(SELECT 1 FROM study_resources r JOIN json_each(r.payload,'$.branches') j ON j.value=f.target_id WHERE r.id=e.entity_id)))) OR (f.kind='resource' AND ((e.entity_type='resource' AND e.entity_id=f.target_id) OR (e.entity_type='proof' AND (EXISTS(SELECT 1 FROM study_proof_posts p WHERE p.id=e.entity_id AND p.resource_id=f.target_id) OR json_extract(e.before_json,'$.resourceId')=f.target_id)))) OR (f.kind='author' AND (e.author_id=f.target_id OR (e.author_id IS NULL AND e.actor_id=f.target_id))))";
 const eventSelect="SELECT e.id,e.node_id,e.topic_id,e.entity_type,e.entity_id,e.action,e.created_at,actor.display_name AS actor,n.kind,n.payload,e.author_id,CASE WHEN e.entity_type='proof' THEN (SELECT pp.resource_id FROM study_proof_posts pp WHERE pp.id=e.entity_id) END AS resource_id FROM study_events e JOIN study_nodes n ON n.id=e.node_id LEFT JOIN users actor ON actor.id=e.actor_id ";
 const eventView=e=>({id:e.id,nodeId:e.node_id,topicId:e.topic_id,type:e.entity_type,entityId:e.entity_id,authorId:e.author_id||null,resourceId:e.resource_id||null,action:e.action,date:e.created_at,actor:e.actor||'עורך',title:JSON.parse(e.payload).title,kind:e.kind});
 const readNode=async(db,id,kind,fail,includeArchived=false)=>{
@@ -54,6 +55,58 @@ export async function studyApi(path,{db,user,d,url,env,h}) {
   if(value.some(x=>!allowed.has(x)))fail(400,'יש לבחור פרקים וענפים השייכים לסוגיה.');
   return JSON.stringify([...new Set(value)]);
  };
+ if(path==='study/governance'){
+  const t=await getTopic();
+  const assigned=!!user&&!!await first(db,'SELECT 1 FROM study_topic_managers WHERE topic_id=? AND user_id=?',t.id,user.id);
+  const locks=await all(db,"SELECT l.branch_id AS id FROM study_branch_locks l JOIN study_nodes n ON n.id=l.branch_id WHERE n.topic_id=? AND "+active('n'),t.id);
+  const managers=admin?await all(db,'SELECT u.id,u.display_name AS name FROM study_topic_managers m JOIN users u ON u.id=m.user_id WHERE m.topic_id=? ORDER BY u.display_name',t.id):[];
+  return json({canManage:admin||assigned,locks:locks.map(l=>l.id),managers});
+ }
+ if(path==='study/topic-manager'){
+  requireUser(user,true,true);
+  const t=await getTopic(d.topicId),uid=text(d,'userId',80,true);
+  if(typeof d.enabled!=='boolean')fail(400,'ערך לא תקין.');
+  if(d.enabled){
+   if(!await first(db,"SELECT id FROM users WHERE id=? AND status='approved' AND email_verified_at IS NOT NULL AND role<>'admin'",uid))fail(400,'יש לבחור משתתף מאושר שאינו גבאי כללי.');
+   await db.prepare('INSERT OR IGNORE INTO study_topic_managers(topic_id,user_id,assigned_by) VALUES(?,?,?)').bind(t.id,uid,user.id).run();
+  }else await db.prepare('DELETE FROM study_topic_managers WHERE topic_id=? AND user_id=?').bind(t.id,uid).run();
+  return json({ok:true});
+ }
+ if(path==='study/branch-lock'){
+  requireUser(user,false,true);
+  const n=await readNode(db,d.branchId,'branch',fail);
+  if(!admin&&!await first(db,'SELECT 1 FROM study_topic_managers WHERE topic_id=? AND user_id=?',n.topic_id,user.id))fail(403,'אין הרשאת ניהול ענף זה.');
+  if(typeof d.locked!=='boolean')fail(400,'ערך לא תקין.');
+  if(d.locked)await db.prepare('INSERT OR IGNORE INTO study_branch_locks(branch_id,locked_by,created_at) VALUES(?,?,?)').bind(n.id,user.id,stamp()).run();
+  else await db.prepare('DELETE FROM study_branch_locks WHERE branch_id=?').bind(n.id).run();
+  return json({ok:true});
+ }
+ if(path==='study/item-watches'){
+  requireUser(user);
+  const rows=await all(db,"SELECT f.kind,f.target_id AS id,CASE f.kind WHEN 'branch' THEN (SELECT json_extract(n.payload,'$.title') FROM study_nodes n WHERE n.id=f.target_id AND "+active('n')+") WHEN 'resource' THEN (SELECT json_extract(r.payload,'$.title') FROM study_resources r JOIN study_nodes n ON n.id=r.topic_id WHERE r.id=f.target_id AND r.archived=0 AND "+active('n')+") ELSE (SELECT display_name FROM users WHERE id=f.target_id AND status='approved') END AS title FROM study_item_watches f WHERE f.user_id=? ORDER BY f.kind,f.target_id",user.id);
+  return json({items:rows.filter(r=>r.title)});
+ }
+ if(path==='study/item-watch'){
+  requireUser(user,false,true);
+  const kind=choice(d.kind,['branch','resource','author']),target=text(d,'id',160,true);
+  if(typeof d.enabled!=='boolean')fail(400,'ערך לא תקין.');
+  if(!d.enabled){await db.prepare('DELETE FROM study_item_watches WHERE user_id=? AND kind=? AND target_id=?').bind(user.id,kind,target).run();return json({ok:true});}
+  if(kind==='branch')await readNode(db,target,'branch',fail);
+  if(kind==='resource'&&!await first(db,"SELECT r.id FROM study_resources r JOIN study_nodes n ON n.id=r.topic_id WHERE r.id=? AND r.kind='evidence' AND r.archived=0 AND "+active('n'),target))fail(404,'הראיה אינה גלויה.');
+  if(kind==='author'&&!await first(db,"SELECT id FROM users WHERE id=? AND status='approved' AND email_verified_at IS NOT NULL",target))fail(404,'המשתתף אינו גלוי.');
+  const cursor=await maxEvent(db);
+  if(!await first(db,'SELECT 1 FROM study_item_watches WHERE user_id=? AND kind=? AND target_id=?',user.id,kind,target)&&(await first(db,'SELECT COUNT(*) AS c FROM study_item_watches WHERE user_id=?',user.id)).c>=200)fail(409,'אפשר לשמור עד 200 מעקבים פרטניים.');
+  await db.prepare('INSERT OR IGNORE INTO study_item_watches(user_id,kind,target_id,since_id,read_id) VALUES(?,?,?,?,?)').bind(user.id,kind,target,cursor,cursor).run();
+  return json({ok:true});
+ }
+ if(path==='study/report-assign'){
+  requireUser(user,true,true);
+  const rid=text(d,'id',80,true),uid=d.userId||null;
+  if(uid&&!await first(db,"SELECT id FROM users WHERE id=? AND role='admin' AND status='approved' AND email_verified_at IS NOT NULL",uid))fail(400,'יש לבחור גבאי פעיל.');
+  const result=await db.prepare('UPDATE study_reports SET assigned_to=?,updated_at=? WHERE id=? AND updated_at=?').bind(uid,stamp(d.expectedUpdatedAt),rid,d.expectedUpdatedAt||'').run();
+  if(!result.meta.changes)fail(409,'הפנייה השתנתה. רעננו.');
+  return json({ok:true});
+ }
  if(path==='study/directory'){
   const full=q('all')==='1',offset=Number(q('offset')||0);
   if(full)requireUser(user,true,true);
@@ -480,9 +533,10 @@ export async function studyApi(path,{db,user,d,url,env,h}) {
  if(path==='study/reports'){
   requireUser(user,true,true);
   const status=q('status')||'open',offset=Number(q('offset')||0);if(!['open','closed','all'].includes(status)||!Number.isSafeInteger(offset)||offset<0||offset>1000000)fail(400,'ערך לא תקין.');
-  const rows=await all(db,"SELECT r.*,u.display_name AS reporter,n.topic_id,json_extract(n.payload,'$.title') AS title,v.display_name AS reviewer FROM study_reports r JOIN users u ON u.id=r.reporter_id JOIN study_nodes n ON n.id=r.node_id LEFT JOIN users v ON v.id=r.reviewed_by WHERE (?='all' OR r.status=?) ORDER BY r.created_at DESC,r.id LIMIT 101 OFFSET ?",status,status,offset);
+  const rows=await all(db,"SELECT r.*,u.display_name AS reporter,n.topic_id,json_extract(n.payload,'$.title') AS title,v.display_name AS reviewer,assignee.display_name AS assignee FROM study_reports r JOIN users u ON u.id=r.reporter_id JOIN study_nodes n ON n.id=r.node_id LEFT JOIN users v ON v.id=r.reviewed_by LEFT JOIN users assignee ON assignee.id=r.assigned_to WHERE (?='all' OR r.status=?) ORDER BY r.created_at DESC,r.id LIMIT 101 OFFSET ?",status,status,offset);
   const totals=await all(db,'SELECT status,COUNT(*) AS count FROM study_reports GROUP BY status');
-  return json({reports:rows.slice(0,100),more:rows.length>100,totals});
+  const admins=await all(db,"SELECT id,display_name AS name FROM users WHERE role='admin' AND status='approved' AND email_verified_at IS NOT NULL ORDER BY display_name");
+  return json({reports:rows.slice(0,100),more:rows.length>100,totals,admins});
  }
  if(path==='study/report-review'){
   requireUser(user,true,true);
@@ -510,20 +564,24 @@ export async function studyApi(path,{db,user,d,url,env,h}) {
  if(path==='study/inbox'){
   requireUser(user);
   const before=safeNumber(q('before')??Number.MAX_SAFE_INTEGER,Number.MAX_SAFE_INTEGER,1,Number.MAX_SAFE_INTEGER);
-  const condition=" w.user_id=? AND w.level>0 AND e.id>w.since_id AND (e.actor_id IS NULL OR e.actor_id<>w.user_id) AND "+qualifying+" AND "+eventVisible;
-  const join=" JOIN study_watches w ON w.topic_id=e.topic_id ";
+  const join=" CROSS JOIN (SELECT ? AS uid) v LEFT JOIN study_watches w ON w.topic_id=e.topic_id AND w.user_id=v.uid ";
+  const topicMatch="(w.level>0 AND e.id>w.since_id AND "+qualifying+")";
+  const fineMatch=unread=>"EXISTS(SELECT 1 FROM study_item_watches f WHERE f.user_id=v.uid AND e.id>f.since_id "+(unread?"AND e.id>f.read_id ":"")+"AND "+fineMatches+")";
+  const visible="(e.actor_id IS NULL OR e.actor_id<>v.uid) AND "+eventVisible;
+  const condition=visible+" AND ("+topicMatch+" OR "+fineMatch(false)+")";
+  const unread=visible+" AND (("+topicMatch+" AND e.id>w.read_id) OR "+fineMatch(true)+")";
+  const select=eventSelect.replace(" FROM study_events e",", CASE WHEN ("+topicMatch+" AND e.id>w.read_id) OR "+fineMatch(true)+" THEN 1 ELSE 0 END AS unread FROM study_events e");
   const [rows,count]=await Promise.all([
-   all(db,eventSelect+join+' WHERE '+condition+' AND e.id<? ORDER BY e.id DESC LIMIT 101',user.id,before),
-   first(db,'SELECT COUNT(*) AS count FROM study_events e JOIN study_nodes n ON n.id=e.node_id '+join+' WHERE '+condition+' AND e.id>w.read_id',user.id)
+   all(db,select+join+' WHERE '+condition+' AND e.id<? ORDER BY e.id DESC LIMIT 101',user.id,before),
+   first(db,'SELECT COUNT(*) AS count FROM study_events e JOIN study_nodes n ON n.id=e.node_id '+join+' WHERE '+unread,user.id)
   ]);
-  const cursors=await all(db,'SELECT topic_id,read_id FROM study_watches WHERE user_id=?',user.id);
-  return json({events:rows.slice(0,100).map(e=>({...eventView(e),unread:e.id>(cursors.find(w=>w.topic_id===e.topic_id)?.read_id||0)})),unread:count.count,more:rows.length>100});
+  return json({events:rows.slice(0,100).map(e=>({...eventView(e),unread:!!e.unread})),unread:count.count,more:rows.length>100});
  }
  if(path==='study/read'){
   requireUser(user);
   if(!Number.isSafeInteger(d.through)||d.through<0)fail(400,'ערך לא תקין.');
   const cursor=Math.min(d.through,await maxEvent(db));
-  await db.prepare('UPDATE study_watches SET read_id=MAX(read_id,?) WHERE user_id=?').bind(cursor,user.id).run();
+  await db.batch([db.prepare('UPDATE study_watches SET read_id=MAX(read_id,?) WHERE user_id=?').bind(cursor,user.id),db.prepare('UPDATE study_item_watches SET read_id=MAX(read_id,?) WHERE user_id=?').bind(cursor,user.id)]);
   return json({ok:true});
  }
  fail(404,'הפעולה לא נמצאה.');

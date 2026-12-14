@@ -566,6 +566,7 @@ export default {
     let response;
     try { response=isApi?await api(req,env):await env.ASSETS.fetch(req); }
     catch(e) {
+      if(/study branch locked/i.test(e.message))e=new ApiError(409,'הענף נעול לכתיבה. אפשר לעיין בדברים ולפנות לגבאי.');
       if (!(e instanceof ApiError)) console.error('Request failed:',e.message);
       response=json({error:e instanceof ApiError?e.message:e.status===503?'שליחת מייל אינה זמינה כעת. נסו שוב מאוחר יותר.':'אירעה שגיאת שרת. נסו שוב מאוחר יותר.'},e.status||500);
     }

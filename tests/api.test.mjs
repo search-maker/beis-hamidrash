@@ -1043,3 +1043,34 @@ test('One-time cleanup is limited to the identified study, preserves titles and 
  assert.equal((await other.call('branch?id='+bid)).data.positions.find(p=>p.userId===uid).thesis,'תוכן בסוגיה אחרת');
  assert(!JSON.stringify((await other.call('community/latest')).data).includes('דברים לא מורשים'));
 });
+
+test('Fine watches, report assignment, scoped managers and branch locking enforce permissions',async t=>{
+ const {mf}=await instance();t.after(()=>mf.dispose());
+ const owner=client(mf,'192.0.2.249'),a=client(mf,'192.0.2.250'),b=client(mf,'192.0.2.251'),g=client(mf,'192.0.2.252');
+ const o=await owner.call('register','POST',registration('scoped-owner',{adminCode:setupCode})),u=await a.call('register','POST',registration('scoped-manager')),v=await b.call('register','POST',registration('scoped-reader'));
+ assert.equal(o.status,200);assert.equal(u.status,200);assert.equal(v.status,200);
+ for(const x of [u,v])assert.equal((await owner.call('admin/user','POST',{id:x.data.me.id,status:'approved'})).status,200);
+ const tid=catalog.branches[bid].topicId;
+ assert.equal((await b.call('study/item-watch','PUT',{kind:'branch',id:bid,enabled:true})).status,200);
+ assert.equal((await a.call('position','PUT',position({thesis:'דברים למעקב פרטני'}))).status,200);
+ let inbox=await b.call('study/inbox');assert.equal(inbox.status,200,JSON.stringify(inbox.data));assert(inbox.data.events.some(e=>e.type==='position'&&e.nodeId===bid));assert(inbox.data.unread>=1);
+ assert.equal((await b.call('study/read','POST',{through:inbox.data.events[0].id})).status,200);
+ assert.equal((await b.call('study/inbox')).data.unread,0);
+ assert.equal((await a.call('study/branch-lock','PUT',{branchId:bid,locked:true})).status,403);
+ assert.equal((await owner.call('study/topic-manager','PUT',{topicId:tid,userId:u.data.me.id,enabled:true})).status,200);
+ assert.equal((await a.call('study/governance?topicId='+tid)).data.canManage,true);
+ assert.equal((await a.call('admin')).status,403);
+ assert.equal((await a.call('study/branch-lock','PUT',{branchId:bid,locked:true})).status,200);
+ assert((await g.call('study/governance?topicId='+tid)).data.locks.includes(bid));
+ assert.equal((await b.call('position','PUT',position())).status,409);
+ assert.equal((await b.call('comment','POST',{branchId:bid,text:'תגובה אסורה בנעילה'})).status,409);
+ assert.equal((await a.call('study/branch-lock','PUT',{branchId:bid,locked:false})).status,200);
+ assert.equal((await b.call('position','PUT',position())).status,200);
+ assert.equal((await b.call('study/report','POST',{type:'node',id:bid,reason:'פנייה לשיוך'})).status,200);
+ const report=(await owner.call('study/reports')).data.reports.find(r=>r.reason==='פנייה לשיוך');
+ assert.equal((await b.call('study/report-assign','PUT',{id:report.id,userId:o.data.me.id,expectedUpdatedAt:report.updated_at})).status,403);
+ assert.equal((await owner.call('study/report-assign','PUT',{id:report.id,userId:o.data.me.id,expectedUpdatedAt:report.updated_at})).status,200);
+ assert.equal((await owner.call('study/reports')).data.reports.find(r=>r.id===report.id).assigned_to,o.data.me.id);
+ assert.equal((await owner.call('study/topic-manager','PUT',{topicId:tid,userId:u.data.me.id,enabled:false})).status,200);
+ assert.equal((await a.call('study/branch-lock','PUT',{branchId:bid,locked:true})).status,403);
+});

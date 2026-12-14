@@ -101,7 +101,7 @@ export async function communityApi(path,{db,user,d,url,h,admin,readNode,topicMet
   const p=await readNode(db,d.parentId,null,fail);
   if(!['topic','chapter'].includes(p.kind))fail(400,'אין פריטים לסידור.');
   const founder=await topicMeta(db,p.topic_id,fail);
-  if(!admin&&founder.created_by!==user.id)fail(403,'רק מייסד הסוגיה או מנהל יכולים לשנות את סדרה.');
+  if(!admin&&founder.created_by!==user.id&&!await first(db,'SELECT 1 FROM study_topic_managers WHERE topic_id=? AND user_id=?',founder.id,user.id))fail(403,'רק מייסד הסוגיה, אחראי הסוגיה או גבאי יכולים לשנות את סדרה.');
   const rows=await all(db,'SELECT n.id,n.updated_at FROM study_nodes n WHERE parent_id=? AND '+active('n')+' ORDER BY rank,id',p.id);
   if(!Array.isArray(d.items)||d.items.length!==rows.length||d.items.length>200||new Set(d.items.map(x=>x?.id)).size!==rows.length||d.items.some(x=>!rows.some(y=>y.id===x?.id&&y.updated_at===x.updatedAt)))fail(409,'מבנה הפרק השתנה. רעננו.');
   // A D1 batch is atomic. A checked guard row makes any stale revision abort
