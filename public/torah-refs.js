@@ -90,17 +90,17 @@ function correctionControl(container,ref,result){
  button.type='button';button.className='mini-btn';button.textContent='דיווח על טעות בספר';box.append(button);container.append(box);
  button.onclick=()=>{
    button.hidden=true;
-   const form=document.createElement('form');form.className='formgrid';
+   const form=document.createElement('div');form.className='formgrid';
    const notice=document.createElement('p');notice.textContent='הדיווח יועבר למאגרי הספרים המתאימים, ללא פרטי החשבון. נדרש חשבון מאושר. נא לא לכלול פרטים אישיים.';form.append(notice);
    const fields={};
    for(const [key,label,max,required] of [['original','הנוסח הקיים (קטע קצר)',500,true],['correction','התיקון המוצע',1000,true],['note','הערה ומקור לתיקון (רשות)',500,false]]){
     const l=document.createElement('label');l.textContent=label;const input=document.createElement('textarea');input.maxLength=max;input.required=required;input.rows=2;fields[key]=input;l.append(input);form.append(l);
    }
-   const send=document.createElement('button');send.type='submit';send.className='btn';send.textContent='שליחת דיווח';
+   const send=document.createElement('button');send.type='button';send.className='btn';send.textContent='שליחת דיווח';
    const cancel=document.createElement('button');cancel.type='button';cancel.className='mini-btn';cancel.textContent='ביטול';
    const status=document.createElement('p');status.setAttribute('role','status');
    cancel.onclick=()=>{form.remove();button.hidden=false};form.append(send,cancel,status);box.append(form);fields.original.focus();
-   form.onsubmit=async e=>{e.preventDefault();send.disabled=true;cancel.disabled=true;
+   send.onclick=async e=>{e.preventDefault();e.stopPropagation();if(!Object.values(fields).every(v=>v.reportValidity()))return;send.disabled=true;cancel.disabled=true;
      try{
        const response=await fetch('/api/source-correction',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({ref,provider:result.provider||'sefaria',version:result.version||'',...Object.fromEntries(Object.entries(fields).map(([k,v])=>[k,v.value]))})});
        const data=await response.json();if(!response.ok||!data.queued)throw Error(data.error||data.message||'לא ניתן לקלוט את הדיווח.');

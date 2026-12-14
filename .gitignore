@@ -9,3 +9,8 @@ site-address.txt
 backups/
 playwright-report/
 test-results/
+
+# Licensed library import and private approval records (keep outside Git)
+approved.json
+import.sql
+otzaria-private/

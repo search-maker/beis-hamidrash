@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createFixture} from './fixture.mjs';
+import {createFixture,setupCode,emailToken} from './fixture.mjs';
 test('Otzaria is fail-closed; only the active, individually authorized release is served',async t=>{
  const {mf,db}=await createFixture();t.after(()=>mf.dispose());
  const preview=async ref=>(await mf.dispatchFetch('https://example.test/api/source-preview?ref='+encodeURIComponent(ref))).json();
@@ -17,4 +17,26 @@ test('Otzaria is fail-closed; only the active, individually authorized release i
  assert.equal((await preview('Bava Metzia.71b')).provider,'sefaria');
  const denied=await mf.dispatchFetch('https://example.test/api/source-correction',{method:'POST',headers:{Origin:'https://example.test','Content-Type':'application/json'},body:JSON.stringify({ref:'Bava Metzia.71b',provider:'sefaria',original:'a',correction:'b'})});
  assert.equal(denied.status,401);
+});
+
+test('source correction queues only the agreed recipients and no account details',async t=>{
+ const {mf,db,mails}=await createFixture();t.after(()=>mf.dispose());
+ let cookie='';
+ async function post(path,body){
+  const response=await mf.dispatchFetch('https://example.test/api/'+path,{method:'POST',headers:{Origin:'https://example.test','Content-Type':'application/json',Cookie:cookie},body:JSON.stringify(body)});
+  const set=response.headers.get('Set-Cookie');if(set)cookie=set.split(';')[0];
+  return {status:response.status,data:await response.json()};
+ }
+ const email='test-owner@example.test';
+ assert.equal((await post('register',{name:'Test Owner',handle:'testowner',email,password:'test-only-long-password',accept:true,adminCode:setupCode})).status,200);
+ assert.equal((await post('email/verify',{token:emailToken(mails,email)})).status,200);
+ const payload={ref:'Bava Metzia.71b',provider:'sefaria',version:'test edition',original:'old',correction:'new'};
+ assert.equal((await post('source-correction',{...payload,provider:'otzaria'})).status,409);
+ assert.equal((await post('source-correction',payload)).data.queued,true);
+ await db.prepare("INSERT INTO otzaria_releases VALUES('test-release','test permission','test NetFree',1)").run();
+ assert.equal((await post('source-correction',payload)).data.queued,true);
+ const rows=(await db.prepare("SELECT recipient,body FROM mail_outbox WHERE id LIKE 'source-correction:%' ORDER BY recipient").all()).results;
+ assert.deepEqual(rows.map(r=>r.recipient),['corrections@sefaria.org','corrections@sefaria.org','otzaria.1@gmail.com']);
+ assert(rows.every(r=>!r.body.includes(email)&&r.body.includes('Bava Metzia.71b')));
+ assert.equal((await post('source-correction',payload)).status,429);
 });
