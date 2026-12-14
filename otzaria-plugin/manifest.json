@@ -1,0 +1,38 @@
+{
+  "schemaVersion": 1,
+  "id": "org.beishamidrash.study",
+  "name": "בית מדרש הערוך",
+  "version": "0.1.0",
+  "stability": "beta",
+  "description": "עיון וחיפוש בסוגיות בית מדרש הערוך מתוך אוצריא, ופתיחת מראי מקומות בספרייה.",
+  "author": "בית המדרש הערוך",
+  "homepage": "https://beis-hamidrash.pages.dev/otzaria/",
+  "entrypoint": "index.html",
+  "minAppVersion": "0.9.98.3",
+  "sdkVersion": "1.x",
+  "permissions": [
+    "reader.open",
+    "library.books.read",
+    "app.open_url",
+    "network.access",
+    "events.subscribe:reader.current_ref_changed"
+  ],
+  "network": {
+    "enabled": true,
+    "allowlist": [
+      "https://beis-hamidrash.pages.dev/api/community/search",
+      "https://beis-hamidrash.pages.dev/api/study/directory",
+      "https://beis-hamidrash.pages.dev/api/study/tree",
+      "https://beis-hamidrash.pages.dev/api/study/activity",
+      "https://beis-hamidrash.pages.dev/api/branch"
+    ]
+  },
+  "contributes": {
+    "toolTab": {
+      "title": "בית מדרש הערוך",
+      "order": 250,
+      "defaultPinned": true,
+      "iconName": "book_24_regular"
+    }
+  }
+}
