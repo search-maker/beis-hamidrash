@@ -4,6 +4,7 @@ import { commentVisible } from './community.js';
 import { factorSecret, encryptFactor, otpStep, recoverySet, consumeFactor } from './totp.js';
 import { attachmentRoutes, attachmentsApi } from './attachments.js';
 import { privateRoutes, privateApi } from './private.js';
+import { validSourceRef, activeOtzaria, otzariaPreview } from './otzaria.js';
 
 const SESSION_SECONDS = 7 * 86400;
 const ITERATIONS = 100000; // Workers Web Crypto supports up to 100,000 PBKDF2 iterations.
@@ -161,8 +162,10 @@ async function api(req, env) {
   if(path==='source-preview'){
     if(method!=='GET')fail(405,'שיטת בקשה אינה נתמכת.');
     const ref=url.searchParams.get('ref')||'';
-    if(ref.length>150||!/^[A-Za-z][A-Za-z ,'-]+\.[1-9]\d{0,2}(?:[ab]|\.[1-9]\d{0,2})?$/.test(ref))fail(400,'מראה מקום אינו תקין.');
+    if(!validSourceRef(ref))fail(400,'מראה מקום אינו תקין.');
     await rate(db,'source-preview:'+await sha(req.headers.get('CF-Connecting-IP')||'local'),30,60);
+    const licensed=await otzariaPreview(db,ref);
+    if(licensed)return json(licensed);
     try{
       const target='https://www.sefaria.org/api/v3/texts/'+encodeURIComponent(ref.replace(/ /g,'_'))+'?version=hebrew&return_format=text_only&fill_in_missing_segments=0';
       const controller=new AbortController();
@@ -181,14 +184,14 @@ async function api(req, env) {
       const all=(Array.isArray(v.text)?v.text.flat(Infinity):[v.text]).filter(s=>typeof s==='string'&&s.trim());
       const paragraphs=[];let remaining=12000;
       for(const s of all){if(remaining<=0||paragraphs.length>=100)break;const t=s.slice(0,remaining);paragraphs.push(t);remaining-=t.length;}
-      return json({title:String(data.heRef||ref).slice(0,200),version:String(v.versionTitle||'').slice(0,200),license:String(v.license),paragraphs,truncated:paragraphs.length<all.length||remaining===0});
+      return json({provider:'sefaria',title:String(data.heRef||ref).slice(0,200),version:String(v.versionTitle||'').slice(0,200),license:String(v.license),paragraphs,truncated:paragraphs.length<all.length||remaining===0});
     }catch(e){console.warn('Source preview request failed:',e.name,e.message);return json({paragraphs:[],reason:'upstream-unavailable'});}
   }
   const writes = !['GET','HEAD'].includes(method);
   if (writes && (req.headers.get('Origin') !== url.origin || req.headers.get('Sec-Fetch-Site') === 'cross-site')) fail(403, 'מקור הבקשה אינו מורשה.');
   const routes = {
     ...studyRoutes,...privateRoutes,...attachmentRoutes,
-    me:'GET', register:'POST', login:'POST','security/setup':'POST','security/enable':'POST','security/disable':'POST','security/recovery-codes':'POST','backup/status':'GET','backup/config':'PUT', recover:'POST', 'password/reset':'POST', 'email/verify':'POST', 'email/resend':'POST', logout:'POST', profile:'PUT', branch:'GET', position:'PUT', comment:'POST', history:'GET', proposal:'POST',
+    'source-correction':'POST', me:'GET', register:'POST', login:'POST','security/setup':'POST','security/enable':'POST','security/disable':'POST','security/recovery-codes':'POST','backup/status':'GET','backup/config':'PUT', recover:'POST', 'password/reset':'POST', 'email/verify':'POST', 'email/resend':'POST', logout:'POST', profile:'PUT', branch:'GET', position:'PUT', comment:'POST', history:'GET', proposal:'POST',
     admin:'GET', 'admin/mail':'GET', 'admin/mail-retry':'POST', 'admin/pending-count':'GET', 'admin/user':'POST', 'admin/role':'POST', 'admin/editorial':'PUT', 'admin/moderate':'POST', 'admin/proposal':'POST'
   };
   if (!Object.hasOwn(routes, path)) fail(404, 'הפעולה לא נמצאה.');
@@ -207,6 +210,24 @@ async function api(req, env) {
   } else if (writes) {
     requireUser(user);
     await rate(db, 'write:'+user.id, 120, 60);
+  }
+  if(path==='source-correction'){
+    requireUser(user,false,true);
+    await rate(db,'source-correction-user:'+user.id,3,86400);
+    await rate(db,'source-correction-global',50,86400);
+    const ref=text(d,'ref',150,true), provider=choice(d.provider,['sefaria','otzaria']);
+    if(!validSourceRef(ref))fail(400,'מראה מקום אינו תקין.');
+    const original=text(d,'original',500,true), correction=text(d,'correction',1000,true);
+    const version=text(d,'version',200), note=text(d,'note',500);
+    if(original===correction)fail(400,'יש לציין תיקון שונה מן הנוסח הקיים.');
+    const enabled=await activeOtzaria(db);
+    if(provider==='otzaria'&&(!enabled||!await otzariaPreview(db,ref)))fail(409,'המקור אינו זמין כעת.');
+    checkMail(env);
+    const recipients=['corrections@sefaria.org',...(enabled?['otzaria.1@gmail.com']:[])];
+    const reportId=id();
+    const body=['דיווח על טעות בספר — בית המדרש הערוך','מאגר: '+provider,'מראה מקום: '+ref,'מהדורה: '+version,'נוסח קיים (לפי המדווח): '+original,'תיקון מוצע: '+correction,'הערה: '+note,'מזהה דיווח: '+reportId].join('\n\n');
+    await db.batch(recipients.map(email=>queuedMail(db,{id:'source-correction:'+reportId+':'+email,email,subject:'דיווח על טעות בספר — בית המדרש הערוך',text:body})));
+    return json({ok:true,queued:true});
   }
   if (Object.hasOwn(attachmentRoutes,path)){if(path==='study/attachment-upload'){requireUser(user,false,true);await rate(db,'upload:'+user.id,10,3600);}return attachmentsApi(path,{db,user,d,url,req,h:{fail,json,text,requireUser,id}});}
   if (Object.hasOwn(studyRoutes,path)) return studyApi(path,{db,user,d,url,env,h:{fail,json,text,list,choice,requireUser,id}});

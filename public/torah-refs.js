@@ -82,6 +82,34 @@ const href=ref=>'https://www.sefaria.org/'+encodeURIComponent(ref.replace(/ /g,'
 function render(text){text=String(text??'');let out='',at=0;for(const x of find(text)){out+=html(text.slice(at,x.start))+'<a class="torah-reference" data-torah-ref="'+html(x.ref)+'" href="'+html(href(x.ref))+'" target="_blank" rel="noopener noreferrer" title="עיון במראה המקום">'+html(x.text)+'</a>';at=x.end;}return out+html(text.slice(at));}
 globalThis.TorahRefs=Object.freeze({find,render,href,number});
 if(typeof document==='undefined')return;
+function sourceCredit(result){
+ return result.provider==='otzaria'?[result.credit,result.version,result.license,result.attribution].filter(Boolean).join(' · '):['ספריא',result.version,result.license].filter(Boolean).join(' · ');
+}
+function correctionControl(container,ref,result){
+ const box=document.createElement('div'),button=document.createElement('button');
+ button.type='button';button.className='mini-btn';button.textContent='דיווח על טעות בספר';box.append(button);container.append(box);
+ button.onclick=()=>{
+   button.hidden=true;
+   const form=document.createElement('form');form.className='formgrid';
+   const notice=document.createElement('p');notice.textContent='הדיווח יועבר למאגרי הספרים המתאימים, ללא פרטי החשבון. נדרש חשבון מאושר. נא לא לכלול פרטים אישיים.';form.append(notice);
+   const fields={};
+   for(const [key,label,max,required] of [['original','הנוסח הקיים (קטע קצר)',500,true],['correction','התיקון המוצע',1000,true],['note','הערה ומקור לתיקון (רשות)',500,false]]){
+    const l=document.createElement('label');l.textContent=label;const input=document.createElement('textarea');input.maxLength=max;input.required=required;input.rows=2;fields[key]=input;l.append(input);form.append(l);
+   }
+   const send=document.createElement('button');send.type='submit';send.className='btn';send.textContent='שליחת דיווח';
+   const cancel=document.createElement('button');cancel.type='button';cancel.className='mini-btn';cancel.textContent='ביטול';
+   const status=document.createElement('p');status.setAttribute('role','status');
+   cancel.onclick=()=>{form.remove();button.hidden=false};form.append(send,cancel,status);box.append(form);fields.original.focus();
+   form.onsubmit=async e=>{e.preventDefault();send.disabled=true;cancel.disabled=true;
+     try{
+       const response=await fetch('/api/source-correction',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({ref,provider:result.provider||'sefaria',version:result.version||'',...Object.fromEntries(Object.entries(fields).map(([k,v])=>[k,v.value]))})});
+       const data=await response.json();if(!response.ok||!data.queued)throw Error(data.error||data.message||'לא ניתן לקלוט את הדיווח.');
+       const p=document.createElement('p');p.textContent='הדיווח נקלט והועבר לתור השליחה.';box.replaceChildren(p);
+     }catch(e){status.textContent=e.message;send.disabled=false;cancel.disabled=false}
+   };
+ };
+}
+globalThis.SourceReader=Object.freeze({sourceCredit,correctionControl});
 let generation=0, lastFocus=null;
 document.addEventListener('click',async e=>{
  const a=e.target.closest?.('a[data-torah-ref]');
@@ -90,7 +118,7 @@ document.addEventListener('click',async e=>{
  if(!dialog?.showModal)return;
  e.preventDefault();lastFocus=a;
  const current=++generation, title=dialog.querySelector('h2'), body=dialog.querySelector('.torah-reader-text'), credit=dialog.querySelector('.torah-reader-credit'), link=dialog.querySelector('a');
- title.textContent=a.textContent;link.href=a.href;body.textContent='טוען את לשון המקור…';credit.textContent='';
+ title.textContent=a.textContent;link.href=a.href;body.textContent='טוען את לשון המקור…';credit.textContent='';dialog.querySelector('.source-correction-slot').replaceChildren();
  if(!dialog.open)dialog.showModal();
  try{
  const response=await fetch('/api/source-preview?ref='+encodeURIComponent(a.dataset.torahRef),{credentials:'same-origin'});
@@ -99,7 +127,8 @@ document.addEventListener('click',async e=>{
  if(!response.ok||!result.paragraphs?.length)throw Error();
  title.textContent=result.title||a.textContent;body.replaceChildren();
  for(const line of result.paragraphs){const p=document.createElement('p');p.textContent=line;body.append(p);}
- credit.textContent='ספריא · '+result.version+' · '+result.license+(result.truncated?' · מוצג קטע בלבד':'');
+ credit.textContent=sourceCredit(result)+(result.truncated?' · מוצג קטע בלבד':'');
+ correctionControl(dialog.querySelector('.source-correction-slot'),a.dataset.torahRef,result);
  }catch{if(current===generation&&dialog.open)body.textContent='אין תצוגה מקומית זמינה למראה מקום זה. ניתן לעיין במקור באמצעות הקישור לספריא.';}
 });
 document.addEventListener('DOMContentLoaded',()=>{

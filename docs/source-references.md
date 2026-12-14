@@ -1,3 +1,6 @@
 # Automatic source references / מראי מקומות
 
 Initial independent implementation. It recognizes explicit citations for common Bavli tractates, Shulchan Arukh, selected commentaries, Mishneh Torah and Tanakh. It preserves the original text; unclear references remain unchanged. The reader retrieves Hebrew text from Sefaria only when opened, and shows only versions explicitly identified as public domain or CC0. No forum message is transmitted, only the normalized reference. The full source link remains available if text is missing or restricted. The reader does not claim verification of every reference or edition. No Otzaria source code, metadata, or books have been copied; the current Otzaria library license requires written permission for public use. The GPL-3.0 OtzariaLinker and a licensed full-library adapter are future integration work. See https://github.com/Otzaria/otzaria-library/blob/main/LICENSE and https://developers.sefaria.org/reference/get-v3-texts. The initial recognizer is intentionally conservative; contextual references such as שם and exact dibbur hamatchil are not supported.
+
+
+The independent gated Otzaria adapter and correction reporting are documented in [activation instructions](otzaria-activation.md). No release is active by default.
