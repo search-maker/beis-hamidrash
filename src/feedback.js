@@ -1,4 +1,5 @@
-export const feedbackRoutes={'feedback/topics':'GET','feedback/topic':'GET','feedback/create':'POST','feedback/reply':'POST','feedback/moderate':'POST'};
+export const feedbackRoutes={'feedback/topics':'GET','feedback/topic':'GET','feedback/create':'POST','feedback/reply':'POST','feedback/moderate':'POST','feedback/vote':'POST'};
+import notices from './feedback-notices.json';
 const categories=['ideas','bugs','help','other'],statuses=['open','planned','resolved','closed'];
 const all=(db,s,...a)=>db.prepare(s).bind(...a).all().then(r=>r.results);
 const first=(db,s,...a)=>db.prepare(s).bind(...a).first();
@@ -8,19 +9,30 @@ export async function feedbackApi(path,{db,user,d,url,h}){
  const admin=user?.role==='admin'&&user.status==='approved'&&(!!user.email_verified_at||!!(user.is_owner&&!user.email));
  const q=k=>url.searchParams.get(k)||'';
  const page=()=>{const v=q('page')||'1',n=Number(v);if(!/^\d+$/.test(v)||!Number.isSafeInteger(n)||n<1||n>10000)fail(400,'מספר עמוד אינו תקין.');return n};
+ const votes=async key=>{const r=await first(db,'SELECT COALESCE(SUM(CASE WHEN value=1 THEN 1 ELSE 0 END),0) AS up,COALESCE(SUM(CASE WHEN value=-1 THEN 1 ELSE 0 END),0) AS down,COALESCE(MAX(CASE WHEN user_id=? THEN value END),0) AS mine FROM feedback_votes WHERE topic_id=?',user?.id||'',key);return r};
+ const notes=key=>Array.isArray(notices[key])?notices[key]:[];
  const topic=async key=>{if(typeof key!=='string'||key.length>80||!key)fail(400,'מזהה נושא אינו תקין.');const t=await first(db,'SELECT '+topicFields+' FROM feedback_topics t JOIN users u ON u.id=t.user_id WHERE t.id=? AND (t.hidden=0 OR ?=1)',key,+admin);if(!t)fail(404,'הנושא אינו זמין.');return t};
  if(path==='feedback/topics'){
   const category=q('category'),status=q('status'),search=q('q').trim(),p=page();
   if((category&&!categories.includes(category))||(status&&!statuses.includes(status))||search.length>100)fail(400,'סינון אינו תקין.');
-  const rows=await all(db,`SELECT t.id,t.title,t.category,t.status,t.hidden,t.created_at AS createdAt,t.updated_at AS updatedAt,u.display_name AS name,(SELECT COUNT(*) FROM feedback_replies r WHERE r.topic_id=t.id AND r.hidden=0) AS replies FROM feedback_topics t JOIN users u ON u.id=t.user_id WHERE (t.hidden=0 OR ?=1) AND (?='' OR t.category=?) AND (?='' OR t.status=?) AND (?='' OR instr(t.title,?)>0 OR instr(t.body,?)>0 OR EXISTS(SELECT 1 FROM feedback_replies r WHERE r.topic_id=t.id AND r.hidden=0 AND instr(r.body,?)>0)) ORDER BY t.updated_at DESC,t.id DESC LIMIT 31 OFFSET ?`,+admin,category,category,status,status,search,search,search,search,(p-1)*30);
-  return json({topics:rows.slice(0,30),more:rows.length>30});
+  const rows=await all(db,`SELECT t.id,t.title,t.category,t.status,t.hidden,t.created_at AS createdAt,t.updated_at AS updatedAt,u.display_name AS name,(SELECT COUNT(*) FROM feedback_replies r WHERE r.topic_id=t.id AND r.hidden=0) AS replies,(SELECT COUNT(*) FROM feedback_votes v WHERE v.topic_id=t.id AND v.value=1) AS up,(SELECT COUNT(*) FROM feedback_votes v WHERE v.topic_id=t.id AND v.value=-1) AS down FROM feedback_topics t JOIN users u ON u.id=t.user_id WHERE (t.hidden=0 OR ?=1) AND (?='' OR t.category=?) AND (?='' OR t.status=?) AND (?='' OR instr(t.title,?)>0 OR instr(t.body,?)>0 OR EXISTS(SELECT 1 FROM feedback_replies r WHERE r.topic_id=t.id AND r.hidden=0 AND instr(r.body,?)>0)) ORDER BY t.updated_at DESC,t.id DESC LIMIT 31 OFFSET ?`,+admin,category,category,status,status,search,search,search,search,(p-1)*30);
+  return json({topics:rows.slice(0,30).map(t=>({...t,noticeCount:notes(t.id).length})),more:rows.length>30});
  }
  if(path==='feedback/topic'){
   const t=await topic(q('id')),p=page();
   const rows=await all(db,'SELECT r.id,r.body,r.hidden,r.created_at AS createdAt,u.display_name AS name FROM feedback_replies r JOIN users u ON u.id=r.user_id WHERE r.topic_id=? AND (r.hidden=0 OR ?=1) ORDER BY r.created_at,r.id LIMIT 51 OFFSET ?',t.id,+admin,(p-1)*50);
-  return json({topic:t,replies:rows.slice(0,50),more:rows.length>50});
+  return json({topic:t,votes:await votes(t.id),notices:notes(t.id),replies:rows.slice(0,50),more:rows.length>50});
  }
  requireUser(user,path==='feedback/moderate',true);
+ if(path==='feedback/vote'){
+  const t=await topic(d.id);
+  if(t.hidden||t.status==='closed')fail(409,'הנושא סגור להצבעה.');
+  if(![-1,0,1].includes(d.value))fail(400,'הצבעה לא תקינה.');
+  await rate(db,'feedback-vote:'+user.id,60,3600);
+  if(d.value===0)await db.prepare('DELETE FROM feedback_votes WHERE topic_id=? AND user_id=?').bind(t.id,user.id).run();
+  else await db.prepare("INSERT INTO feedback_votes(topic_id,user_id,value) SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM feedback_topics WHERE id=? AND hidden=0 AND status<>'closed') ON CONFLICT(topic_id,user_id) DO UPDATE SET value=excluded.value").bind(t.id,user.id,d.value,t.id).run();
+  return json({votes:await votes(t.id)});
+ }
  if(path==='feedback/create'){
   const title=text(d,'title',160,true),body=text(d,'body',10000,true),category=text(d,'category',20,true);
   if(!categories.includes(category))fail(400,'בחרו מדור.');
