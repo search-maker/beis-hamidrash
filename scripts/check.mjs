@@ -30,6 +30,8 @@ try {
  execFileSync(process.execPath,['--check','src/content-removal.js']);
  execFileSync(process.execPath,['--check','src/community.js']);
  execFileSync(process.execPath,['--check','src/private.js']);
+ execFileSync(process.execPath,['--check','src/feedback.js']);
+ execFileSync(process.execPath,['--check','public/feedback.js']);
  execFileSync(process.execPath,['--check','scripts/restore-owner.mjs']);
  execFileSync(process.execPath,['--check','scripts/backup-crypto.mjs']);
  execFileSync(process.execPath,['--check','scripts/backup-run.mjs']);
