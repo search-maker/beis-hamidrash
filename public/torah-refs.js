@@ -90,7 +90,7 @@ document.addEventListener('click',async e=>{
  if(!dialog?.showModal)return;
  e.preventDefault();lastFocus=a;
  const current=++generation, title=dialog.querySelector('h2'), body=dialog.querySelector('.torah-reader-text'), credit=dialog.querySelector('.torah-reader-credit'), link=dialog.querySelector('a');
- title.textContent=a.textContent;link.href=a.href;body.textContent='טוען את לשון המקור…';credit.textContent='';
+ const otzariaLink=dialog.querySelector('#otzariaSource');if(otzariaLink)otzariaLink.href='otzaria://open/detection?q='+encodeURIComponent(a.textContent); title.textContent=a.textContent;link.href=a.href;body.textContent='טוען את לשון המקור…';credit.textContent='';
  if(!dialog.open)dialog.showModal();
  try{
  const response=await fetch('/api/source-preview?ref='+encodeURIComponent(a.dataset.torahRef),{credentials:'same-origin'});
