@@ -826,7 +826,9 @@ test('Branch consolidation preserves IDs, source text, references, votes and rej
 
 test('The public directory and topic-scoped pages preserve the complete catalog without shipping it in HTML',async t=>{
  const {mf}=await instance();t.after(()=>mf.dispose());const visitor=client(mf,'192.0.2.180');
- const directory=await visitor.call('study/directory?offset=0');assert.equal(directory.status,200);assert.equal(directory.data.topics.length,2);
+ const directory=await visitor.call('study/directory?offset=0');assert.equal(directory.status,200);assert.equal(directory.data.topics.length,3);
+ const outline=directory.data.topics.find(x=>x.id==='shomer-aveidah');assert.equal(outline.payload.discussionMode,'open');assert.equal(outline.chaptersCount,6);assert.equal(outline.branchesCount,0);assert.equal(outline.creatorId,null);
+ const outlineTree=(await visitor.call('study/tree?topicId=shomer-aveidah&offset=0')).data;assert.equal(outlineTree.nodes.length,7);assert.equal(outlineTree.resources.length,0);assert(outlineTree.nodes.every(n=>!n.payload.intro&&!n.creatorId));assert.deepEqual(outlineTree.nodes.filter(n=>n.kind==='chapter').sort((a,b)=>a.rank-b.rank).map(n=>n.payload.title),['יסוד חיוב השמירה','דין שומר אבידה','פרוטה דרב יוסף','חובת הטיפול באבידה','חיובי האחריות','גמר חיובי השמירה']);
  const t1=directory.data.topics.find(x=>x.id==='bein-hashmashot');assert.equal(t1.branchesCount,118);assert.equal(t1.chaptersCount,10);
  assert(!JSON.stringify(directory.data).includes('references'));assert.equal((await visitor.call('study/directory?all=1')).status,401);
  const ids=[],resources=[];let offset=0;
@@ -1089,4 +1091,24 @@ test('Fine watches, report assignment, scoped managers and branch locking enforc
  assert.equal((await owner.call('study/reports')).data.reports.find(r=>r.id===report.id).assigned_to,o.data.me.id);
  assert.equal((await owner.call('study/topic-manager','PUT',{topicId:tid,userId:u.data.me.id,enabled:false})).status,200);
  assert.equal((await a.call('study/branch-lock','PUT',{branchId:bid,locked:true})).status,403);
+});
+
+
+test('Open study can start with chapter headings only, allow local debate and neutral sources',async t=>{
+ const {mf}=await instance();t.after(()=>mf.dispose());const owner=client(mf,'192.0.2.201'),reader=client(mf,'192.0.2.202');
+ assert.equal((await owner.call('register','POST',registration('open-study-owner',{adminCode:setupCode}))).status,200);
+ const create={kind:'topic',rank:100,archived:false,payload:{title:'סוגיא עיונית לבדיקה',discussionMode:'open'},initialChapter:{title:'פרק ראשון'},additionalChapters:['פרק שני','פרק שלישי']};
+ assert.equal((await owner.call('study/structure','PUT',{...create,additionalChapters:['פרק ראשון']})).status,400);
+ const made=await owner.call('study/structure','PUT',create);assert.equal(made.status,200,JSON.stringify(made.data));const tid=made.data.id;
+ const tree=async()=> (await reader.call('study/tree?topicId='+tid+'&offset=0')).data.nodes;
+ const nodes=await tree();assert.equal(nodes.length,4);assert.equal(nodes.find(n=>n.id===tid).payload.discussionMode,'open');const cid=nodes.find(n=>n.kind==='chapter').id;
+ const request={kind:'branch',parentId:cid,rank:10,archived:false,payload:{title:'ענף לבירור',shortTitle:'ענף לבירור',status:'open',agreements:[],questions:[],arguments:[],references:[],related:[],discussionMode:'inherit'}};
+ const branch=await owner.call('study/structure','PUT',request);assert.equal(branch.status,200,JSON.stringify(branch.data));const branchId=branch.data.id;
+ const pos=await owner.call('position','PUT',position({branchId,side:'other',thesis:'ביאור ללא שיוך לצד',evidence:'',rebuttal:'',sources:[]}));assert.equal(pos.status,200,JSON.stringify(pos.data));
+ const current=(await tree()).find(n=>n.id===branchId);
+ const edit=await owner.call('study/structure','PUT',{...request,id:branchId,expectedUpdatedAt:current.updatedAt,payload:{...current.payload,discussionMode:'debate'}});assert.equal(edit.status,200,JSON.stringify(edit.data));
+ assert.equal((await tree()).find(n=>n.id===branchId).payload.discussionMode,'debate');assert.equal((await reader.call('branch?id='+branchId)).data.positions[0].thesis,'ביאור ללא שיוך לצד');
+ const evidence=await owner.call('study/resource','PUT',{kind:'evidence',topicId:tid,rank:10,archived:false,payload:{title:'מקור לעיון',category:'ראשונים',source:'מראה מקום',branches:[branchId]}});assert.equal(evidence.status,200,JSON.stringify(evidence.data));
+ assert.equal((await owner.call('community/vote','PUT',{resourceId:evidence.data.id,verdict:'agree'})).status,400);
+ assert(!(await reader.call('community/verdicts?topicId='+tid)).data.cards.some(x=>x.id===evidence.data.id));
 });
