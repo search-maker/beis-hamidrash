@@ -111,8 +111,8 @@ export async function studyApi(path,{db,user,d,url,env,h}) {
   const full=q('all')==='1',offset=Number(q('offset')||0);
   if(full)requireUser(user,true,true);
   if(!Number.isSafeInteger(offset)||offset<0||offset>1000000)fail(400,'ערך לא תקין.');
-  const rows=await all(db,"SELECT n.id,n.rank,n.archived,n.updated_at,n.created_by,u.display_name AS creator,json_extract(n.payload,'$.title') AS title,substr(COALESCE(json_extract(n.payload,'$.intro'),''),1,201) AS intro,(SELECT COUNT(*) FROM study_nodes x WHERE x.topic_id=n.id AND x.kind='chapter' AND "+active('x')+") AS chapters_count,(SELECT COUNT(*) FROM study_nodes x WHERE x.topic_id=n.id AND x.kind='branch' AND "+active('x')+") AS branches_count FROM study_nodes n LEFT JOIN users u ON u.id=n.created_by WHERE n.kind='topic' "+(full?'':'AND n.archived=0')+" ORDER BY n.rank,n.id LIMIT 101 OFFSET ?",offset);
-  return json({topics:rows.slice(0,100).map(r=>({id:r.id,kind:'topic',topicId:r.id,parentId:null,rank:r.rank,archived:!!r.archived,updatedAt:r.updated_at,creatorId:r.created_by,creator:r.creator,payload:{title:r.title,intro:r.intro},chaptersCount:r.chapters_count,branchesCount:r.branches_count,hasDemo:!!legacyDemo[r.id]})),more:rows.length>100});
+  const rows=await all(db,"SELECT n.id,n.rank,n.archived,n.updated_at,n.created_by,u.display_name AS creator,json_extract(n.payload,'$.title') AS title,substr(COALESCE(json_extract(n.payload,'$.intro'),''),1,201) AS intro,json_extract(n.payload,'$.discussionMode') AS discussion_mode,(SELECT COUNT(*) FROM study_nodes x WHERE x.topic_id=n.id AND x.kind='chapter' AND "+active('x')+") AS chapters_count,(SELECT COUNT(*) FROM study_nodes x WHERE x.topic_id=n.id AND x.kind='branch' AND "+active('x')+") AS branches_count FROM study_nodes n LEFT JOIN users u ON u.id=n.created_by WHERE n.kind='topic' "+(full?'':'AND n.archived=0')+" ORDER BY n.rank,n.id LIMIT 101 OFFSET ?",offset);
+  return json({topics:rows.slice(0,100).map(r=>({id:r.id,kind:'topic',topicId:r.id,parentId:null,rank:r.rank,archived:!!r.archived,updatedAt:r.updated_at,creatorId:r.created_by,creator:r.creator,payload:{title:r.title,intro:r.intro,discussionMode:r.discussion_mode||'debate'},chaptersCount:r.chapters_count,branchesCount:r.branches_count,hasDemo:!!legacyDemo[r.id]})),more:rows.length>100});
  }
  if(path==='study/tree'){
   const full=q('all')==='1',scope=q('topicId')||null,paged=q('offset')!==null,offset=Number(q('offset')||0),page=60;
@@ -186,9 +186,10 @@ export async function studyApi(path,{db,user,d,url,env,h}) {
   if(!p||typeof p!=='object'||Array.isArray(p))fail(400,'חסר תוכן.');
   const old=existing?JSON.parse(existing.payload):{};
   const payload={...old,title:text(p,'title',200,true)};
-  if(kind==='topic'){payload.intro=text(p,'intro',12000);payload.hideDemo=admin?!!p.hideDemo:!!old.hideDemo}
+  if(kind==='topic'){payload.intro=text(p,'intro',12000);payload.hideDemo=admin?!!p.hideDemo:!!old.hideDemo;payload.discussionMode=choice(p.discussionMode??old.discussionMode??(existing?'debate':'open'),['open','debate'])}
   if(kind==='chapter'){payload.secondary=!!p.secondary;payload.intro=text(p,'intro',8000)}
   if(kind==='branch'){
+   payload.discussionMode=choice(p.discussionMode??old.discussionMode??'inherit',['inherit','open','debate']);
    if(!admin){p.agreements=old.agreements||[];if(p.status==='agreed')p.status=old.status||'open';}
    Object.assign(payload,{shortTitle:text(p,'shortTitle',200,true),subtitle:text(p,'subtitle',2000),summary:text(p,'summary',8000),editorNote:text(p,'editorNote',8000),status:choice(p.status,['open','disputed','agreed']),agreements:list(p,'agreements',8000),questions:list(p,'questions',8000)});
    if(!Array.isArray(p.arguments)||p.arguments.length>30||!Array.isArray(p.references)||p.references.length>100)fail(400,'טענות או מקורות אינם תקינים.');
@@ -216,7 +217,16 @@ export async function studyApi(path,{db,user,d,url,env,h}) {
     ops.push(insert(cid,'chapter',nid,0,{title,intro:text(ch,'intro',8000),secondary:false}));
     if(ch.firstBranch){
      const b=ch.firstBranch,bid=id(),title=text(b,'title',200,true);
-     ops.push(insert(bid,'branch',cid,0,{title,shortTitle:title,subtitle:'',summary:text(b,'summary',8000,true),editorNote:'',status:'open',agreements:[],questions:[],arguments:[],references:[],related:[],sides:{pro:'צד א׳',con:'צד ב׳',other:'צד נוסף'}}));
+     ops.push(insert(bid,'branch',cid,0,{title,shortTitle:title,subtitle:'',summary:text(b,'summary',8000),editorNote:'',status:'open',agreements:[],questions:[],arguments:[],references:[],related:[],sides:{pro:'צד א׳',con:'צד ב׳',other:'צד נוסף'}}));
+    }
+   }
+   if(kind==='topic'&&d.additionalChapters!==undefined){
+    if(!Array.isArray(d.additionalChapters)||d.additionalChapters.length>24||!d.initialChapter)fail(400,'יש לבחור פרק ראשון ועד 24 פרקים נוספים.');
+    const titles=new Set([text(d.initialChapter,'title',200,true)]);
+    for(const [i,entry] of d.additionalChapters.entries()){
+     const title=text({title:entry},'title',200,true);
+     if(titles.has(title))fail(400,'אין לפתוח שני פרקים באותו שם.');
+     titles.add(title);ops.push(insert(id(),'chapter',nid,(i+1)*10,{title,intro:'',secondary:false}));
     }
    }
    await db.batch(ops);
@@ -287,7 +297,7 @@ export async function studyApi(path,{db,user,d,url,env,h}) {
   const previous=old?JSON.parse(old.payload):{};
   let payload;
   if(kind==='evidence'){
-   payload={...previous,id:previous.id||'ev-'+id(),title:text(p,'title',300,true),category:text(p,'category',200,true),source:text(p,'source',8000,true),claim:text(p,'claim',12000,true),reply:text(p,'reply',12000),state:text(p,'state',2000),quotation:text(p,'quotation',12000),scholar:text(p,'scholar',200),branches:refs(p.branches||[]),book:text(p,'book',300),locator:text(p,'locator',300),sourceUrl:text(p,'sourceUrl',2000),sourceStatus:choice(p.sourceStatus||'unspecified',['unspecified','primary','secondary','interpretation','hypothesis'])};
+   payload={...previous,id:previous.id||'ev-'+id(),title:text(p,'title',300,true),category:text(p,'category',200,true),source:text(p,'source',8000,true),claim:text(p,'claim',12000),reply:text(p,'reply',12000),state:text(p,'state',2000),quotation:text(p,'quotation',12000),scholar:text(p,'scholar',200),branches:refs(p.branches||[]),book:text(p,'book',300),locator:text(p,'locator',300),sourceUrl:text(p,'sourceUrl',2000),sourceStatus:choice(p.sourceStatus||'unspecified',['unspecified','primary','secondary','interpretation','hypothesis'])};
   if(payload.sourceUrl){let ok=false;try{ok=['http:','https:'].includes(new URL(payload.sourceUrl).protocol)}catch{}if(!ok)fail(400,'קישור המקור אינו תקין.');}
   if(!admin&&(!payload.branches.length||!await first(db,'SELECT n.id FROM study_nodes n WHERE n.id IN ('+payload.branches.map(()=>'?').join(',')+') AND '+active('n')+' LIMIT 1',...payload.branches)))fail(400,'יש לקשר את הראיה לענף פעיל.');
   } else {

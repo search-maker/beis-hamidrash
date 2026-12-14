@@ -92,6 +92,7 @@ export async function communityApi(path,{db,user,d,url,h,admin,readNode,topicMet
  if(path==='community/vote'){
   requireUser(user,false,true);
   const r=await resource(d.resourceId);
+  if(d.verdict!==null&&!String(JSON.parse(r.payload).claim||'').trim())fail(400,'אין עמדה מוגדרת בכרטיס המקור; ניתן לכתוב ביאור או שאלה.');
   if(d.verdict===null)await db.prepare('DELETE FROM study_votes WHERE resource_id=? AND user_id=?').bind(r.id,user.id).run();
   else await db.prepare('INSERT INTO study_votes(resource_id,user_id,verdict,resource_updated_at,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(resource_id,user_id) DO UPDATE SET verdict=excluded.verdict,resource_updated_at=excluded.resource_updated_at,updated_at=excluded.updated_at').bind(r.id,user.id,choice(d.verdict,['agree','disagree','uncertain']),r.updated_at,stamp()).run();
   return json({ok:true});
@@ -156,7 +157,7 @@ export async function communityApi(path,{db,user,d,url,h,admin,readNode,topicMet
  }
  if(path==='community/verdicts'){
   const t=await topicMeta(db,q('topicId'),fail);
-  const rows=await all(db,"SELECT r.id,json_extract(r.payload,'$.title') AS title,COALESCE(SUM(v.verdict='agree'),0) AS agree,COALESCE(SUM(v.verdict='disagree'),0) AS disagree,COALESCE(SUM(v.verdict='uncertain'),0) AS uncertain FROM study_resources r LEFT JOIN study_votes v ON v.resource_id=r.id AND v.resource_updated_at=r.updated_at WHERE r.topic_id=? AND r.kind='evidence' AND r.archived=0 GROUP BY r.id ORDER BY r.rank,r.id LIMIT 2001",t.id);
+  const rows=await all(db,"SELECT r.id,json_extract(r.payload,'$.title') AS title,COALESCE(SUM(v.verdict='agree'),0) AS agree,COALESCE(SUM(v.verdict='disagree'),0) AS disagree,COALESCE(SUM(v.verdict='uncertain'),0) AS uncertain FROM study_resources r LEFT JOIN study_votes v ON v.resource_id=r.id AND v.resource_updated_at=r.updated_at WHERE r.topic_id=? AND r.kind='evidence' AND r.archived=0 AND trim(COALESCE(json_extract(r.payload,'$.claim'),''))<>'' GROUP BY r.id ORDER BY r.rank,r.id LIMIT 2001",t.id);
   return json({cards:rows.slice(0,2000),limited:rows.length>2000});
  }
  if(path==='community/latest'){
