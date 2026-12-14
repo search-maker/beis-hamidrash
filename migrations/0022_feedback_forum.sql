@@ -11,3 +11,7 @@ CREATE TABLE IF NOT EXISTS feedback_replies (
 );
 CREATE INDEX IF NOT EXISTS feedback_topics_recent ON feedback_topics(hidden,updated_at DESC,id);
 CREATE INDEX IF NOT EXISTS feedback_replies_topic ON feedback_replies(topic_id,hidden,created_at,id);
+CREATE TABLE IF NOT EXISTS feedback_votes (
+ topic_id TEXT NOT NULL REFERENCES feedback_topics(id), user_id TEXT NOT NULL REFERENCES users(id),
+ value INTEGER NOT NULL CHECK(value IN (-1,1)), PRIMARY KEY(topic_id,user_id)
+);
