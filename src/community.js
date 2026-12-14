@@ -1,3 +1,4 @@
+import { guardedContent, redactionEvent } from './content-removal.js';
 // Shared study authorship, individual proof discussions and private reader tools.
 export const communityRoutes={
  'community/proof':'GET','community/reply':'POST','community/edit-reply':'PUT',
@@ -76,10 +77,13 @@ export async function communityApi(path,{db,user,d,url,h,admin,readNode,topicMet
   requireUser(user,false,true);
   const p=await getReply(text(d,'id',80,true),admin);
   if(!admin&&p.user_id!==user.id)fail(403,'אין הרשאת עריכה.');
+  const redact=d.redact===true;if(redact&&!admin)fail(403,'פעולה זו מותרת למנהל בלבד.');
   let sets,args;
   if(d.hidden!==undefined){requireUser(user,true,true);if(typeof d.hidden!=='boolean')fail(400,'מצב לא תקין.');sets='hidden=?';args=[d.hidden?1:0]}
-  else{sets='body=?,kind=?';args=[text(d,'body',12000,true),choice(d.kind,['support','objection','answer','question','clarification'])]}
-  const r=await db.prepare('UPDATE study_proof_posts SET '+sets+',updated_at=?,edited_by=? WHERE id=? AND updated_at=?').bind(...args,stamp(p.updated_at),user.id,p.id,d.expectedUpdatedAt||'').run();
+  else{sets='body=?,kind=?';args=[text(d,'body',12000,true),choice(d.kind,['support','objection','answer','question','clarification'])];if(d.quotation!==undefined){const quote=text(d,'quotation',4000);if(!admin||!String(p.quotation||'').includes(quote))fail(403,'ניתן להסיר מן הציטוט בלבד.');sets+=',quotation=?';args.push(quote)}}
+  const at=stamp(p.updated_at),update=db.prepare('UPDATE study_proof_posts SET '+sets+',updated_at=?,edited_by=? WHERE id=? AND updated_at=?').bind(...args,at,user.id,p.id,d.expectedUpdatedAt||'');
+  if(redact){if(d.hidden!==undefined)fail(400,'אין לשלב הסרה ועריכה.');await guardedContent(db,{table:'study_proof_posts',row:p,revision:d.expectedUpdatedAt||'',guard:id(),ops:[update,redactionEvent(db,p,'proof',user.id,at)],fail});return json({ok:true});}
+  const r=await update.run();
   if(!r.meta.changes)fail(409,'התגובה השתנתה. רעננו.');
   return json({ok:true});
  }

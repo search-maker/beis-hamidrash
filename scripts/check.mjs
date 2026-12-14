@@ -27,6 +27,7 @@ try {
  execFileSync(process.execPath,['--check','src/attachments.js']);
  execFileSync(process.execPath,['--check','src/merge.js']);
  execFileSync(process.execPath,['--check','src/study.js']);
+ execFileSync(process.execPath,['--check','src/content-removal.js']);
  execFileSync(process.execPath,['--check','src/community.js']);
  execFileSync(process.execPath,['--check','src/private.js']);
  execFileSync(process.execPath,['--check','scripts/restore-owner.mjs']);

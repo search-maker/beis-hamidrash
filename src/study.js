@@ -1,3 +1,4 @@
+import { guardedContent, redactionEvent } from './content-removal.js';
 import { checkMail } from './mail.js';
 import legacyDemo from './legacy-demo.json';
 import { mergeRoutes, mergeApi } from './merge.js';
@@ -6,7 +7,7 @@ import { communityRoutes, communityApi, proofVisible, proofView, commentVisible 
 export const studyRoutes = {
  ...communityRoutes,...mergeRoutes,
  'study/tree':'GET','study/directory':'GET','study/structure':'PUT','study/resource':'PUT','study/compare':'GET','study/summaries':'GET',
- 'study/summary':'PUT','study/edit':'PUT','study/history':'GET','study/restore-version':'PUT','study/activity':'GET',
+ 'study/summary':'PUT','study/delete':'POST','study/edit':'PUT','study/history':'GET','study/restore-version':'PUT','study/activity':'GET',
  'study/watches':'GET','study/watch':'PUT','study/inbox':'GET','study/read':'POST','study/progress':'GET','study/visit':'POST','study/report':'POST','study/reports':'GET','study/report-review':'PUT'
 };
 const all=(db,s,...a)=>db.prepare(s).bind(...a).all().then(r=>r.results);
@@ -222,6 +223,30 @@ export async function studyApi(path,{db,user,d,url,env,h}) {
   ]);
   return json({users,positions:ps.slice(0,2000).map(posView),comments:cs.slice(0,2000).map(commentView),summaries:ss.map(summaryView),proofs:proofs.slice(0,2000).map(proofView),authoredNodes:nodes.slice(0,2000).map(nodeView),authoredResources:resources.slice(0,2000).map(r=>({id:r.id,userId:r.created_by,payload:JSON.parse(r.payload)})),limited:[ps,cs,proofs,nodes,resources].some(x=>x.length>2000)});
  }
+ if(path==='study/delete'){
+  requireUser(user,false,true);
+  const type=choice(d.type,['position','comment','summary','proof']),table=type==='proof'?'study_proof_posts':entityTables[type],eid=text(d,'id',80,true);
+  const row=await first(db,'SELECT * FROM '+table+' WHERE id=?',eid);
+  if(!row)fail(404,'הפריט לא נמצא.');
+  if(!admin&&row.user_id!==user.id)fail(403,'אין הרשאה למחוק דברי משתתף אחר.');
+  if(d.expectedUpdatedAt!==(row.updated_at||row.created_at))fail(409,'הפריט השתנה. רעננו לפני מחיקה.');
+  const node=await readNode(db,row.branch_id||row.topic_id,null,fail,admin);
+  const ops=[];
+  if(type==='position'){
+   ops.push(db.prepare("UPDATE comments SET target_id=NULL,quotation=CASE WHEN reply_to IS NULL THEN '' ELSE quotation END WHERE target_id=?").bind(eid));
+   ops.push(db.prepare('DELETE FROM position_history WHERE position_id=?').bind(eid));
+  }else if(type==='comment'){
+   ops.push(db.prepare("UPDATE comments SET ancestry=replace(ancestry,?, '/') WHERE branch_id=? AND instr(ancestry,?)>0").bind('/'+eid+'/',row.branch_id,'/'+eid+'/'));
+   ops.push(db.prepare("UPDATE comments SET reply_to=?,quotation='' WHERE reply_to=?").bind(row.reply_to||null,eid));
+  }else if(type==='proof'){
+   ops.push(db.prepare("UPDATE study_proof_posts SET ancestry=replace(ancestry,?, '/'),depth=depth-1 WHERE resource_id=? AND instr(ancestry,?)>0").bind('/'+eid+'/',row.resource_id,'/'+eid+'/'));
+   ops.push(db.prepare("UPDATE study_proof_posts SET parent_id=?,quotation='' WHERE parent_id=?").bind(row.parent_id||null,eid));
+  }
+  ops.push(db.prepare("INSERT INTO study_events(node_id,topic_id,entity_type,entity_id,actor_id,author_id,action,created_at) VALUES(?,?,?,?,?,?,'delete',?)").bind(node.id,node.topic_id,type,eid,user.id,row.user_id,stamp()));
+  ops.push(db.prepare('DELETE FROM '+table+' WHERE id=?').bind(eid));
+  await guardedContent(db,{table,row,revision:d.expectedUpdatedAt,guard:id(),ops,fail});
+  return json({ok:true});
+ }
  if(path==='study/edit'){
   requireUser(user,false,true);
   const type=choice(d.type,Object.keys(entityTables)),table=entityTables[type],eid=text(d,'id',80,true);
@@ -231,12 +256,13 @@ export async function studyApi(path,{db,user,d,url,env,h}) {
   if(!admin&&(old.user_id!==user.id||old.hidden))fail(403,'אין הרשאת עריכה.');
   if(type==='comment'&&!admin&&!await first(db,'SELECT c.id FROM comments c LEFT JOIN positions p ON p.id=c.target_id WHERE c.id=? AND '+commentVisible('c','p'),old.id))fail(404,'התגובה אינה גלויה.');
   const at=stamp(old.updated_at||old.created_at);
+  const redact=d.redact===true;if(redact&&!admin)fail(403,'הסרת נוסח מההיסטוריה הציבורית מותרת למנהל בלבד.');
   let sets,args;
   if(d.hidden!==undefined){
    requireUser(user,true,true);
    if(typeof d.hidden!=='boolean')fail(400,'מצב פרסום לא תקין.');
    sets='hidden=?';args=[d.hidden?1:0];
-  }else if(type==='comment'){sets='text=?';args=[text(d,'text',6000,true)]}
+  }else if(type==='comment'){sets='text=?';args=[text(d,'text',6000,true)];if(d.quotation!==undefined){const quote=text(d,'quotation',4000);if(!admin||!String(old.quotation||'').includes(quote))fail(403,'ניתן להסיר מן הציטוט בלבד.');sets+=',quotation=?';args.push(quote)}}
   else if(type==='summary'){sets='body=?,refs=?';args=[text(d,'body',20000,true),await validRefs(old.topic_id,d.refs||[])]}
   else{
    const n=await branchMeta(db,old.branch_id,fail,true);
@@ -245,7 +271,9 @@ export async function studyApi(path,{db,user,d,url,env,h}) {
    args=[choice(d.side,sides),text(d,'thesis',5000,true),text(d,'evidence',12000),text(d,'rebuttal',12000),JSON.stringify(list(d,'sources')),choice(d.status,['open','partial','agreed','withdrawn'])];
   }
   const revision=type==='comment'?'COALESCE(updated_at,created_at)':'updated_at';
-  const r=await db.prepare('UPDATE '+table+' SET '+sets+',updated_at=?,edited_by=? WHERE id=? AND '+revision+'=?').bind(...args,at,user.id,eid,d.expectedUpdatedAt??'').run();
+  const update=db.prepare('UPDATE '+table+' SET '+sets+',updated_at=?,edited_by=? WHERE id=? AND '+revision+'=?').bind(...args,at,user.id,eid,d.expectedUpdatedAt??'');
+  if(redact){if(d.hidden!==undefined)fail(400,'אין לשלב הסרה ועריכה.');await guardedContent(db,{table,row:old,revision:d.expectedUpdatedAt??'',guard:id(),ops:[update,redactionEvent(db,old,type,user.id,at)],fail});return json({ok:true});}
+  const r=await update.run();
   if(!r.meta.changes)fail(409,'הפריט השתנה. רעננו לפני עריכה.');
   return json({ok:true});
  }
@@ -272,7 +300,7 @@ export async function studyApi(path,{db,user,d,url,env,h}) {
   if(restoring){
    if(!canRestore)fail(403,'אין הרשאת שחזור.');
    if(!Number.isSafeInteger(d.versionId)||!['before','after'].includes(d.which)||d.expectedUpdatedAt!==revision)fail(409,'הפריט השתנה. פתחו שוב את ההיסטוריה.');
-   const event=await first(db,"SELECT * FROM study_events WHERE entity_type=? AND entity_id=? AND id=? "+(admin?"":"AND action NOT IN ('hide','restore') AND id>COALESCE((SELECT MAX(x.id) FROM study_events x WHERE x.entity_type=? AND x.entity_id=? AND x.action IN ('hide','restore')),0)"),...([type,eid,d.versionId].concat(admin?[]:[type,eid])));
+   const event=await first(db,"SELECT * FROM study_events WHERE entity_type=? AND entity_id=? AND id=? "+(admin?"":"AND action NOT IN ('hide','restore','redact') AND id>COALESCE((SELECT MAX(x.id) FROM study_events x WHERE x.entity_type=? AND x.entity_id=? AND x.action IN ('hide','restore','redact')),0)"),...([type,eid,d.versionId].concat(admin?[]:[type,eid])));
    const raw=event?.[d.which+'_json'];if(!raw)fail(404,'הגרסה לא נמצאה.');
    const v=JSON.parse(raw),next={type,id:eid,expectedUpdatedAt:revision};
    const call=(path,d)=>studyApi(path,{db,user,d,url,env,h});
@@ -286,7 +314,7 @@ export async function studyApi(path,{db,user,d,url,env,h}) {
    if(!r.meta.changes)fail(409,'הפריט השתנה.');return json({ok:true});
   }
   const before=safeNumber(q('before')??Number.MAX_SAFE_INTEGER,Number.MAX_SAFE_INTEGER,1,Number.MAX_SAFE_INTEGER);
-  const rows=await all(db,"SELECT e.*,u.display_name AS actor FROM study_events e LEFT JOIN users u ON u.id=e.actor_id WHERE entity_type=? AND entity_id=? AND e.id<? "+(admin?"":" AND action NOT IN ('hide','restore') AND e.id>COALESCE((SELECT MAX(x.id) FROM study_events x WHERE x.entity_type=e.entity_type AND x.entity_id=e.entity_id AND x.action IN ('hide','restore')),0)")+" ORDER BY e.id DESC LIMIT 51",type,eid,before);
+  const rows=await all(db,"SELECT e.*,u.display_name AS actor FROM study_events e LEFT JOIN users u ON u.id=e.actor_id WHERE entity_type=? AND entity_id=? AND e.id<? "+(admin?"":" AND action NOT IN ('hide','restore','redact') AND e.id>COALESCE((SELECT MAX(x.id) FROM study_events x WHERE x.entity_type=e.entity_type AND x.entity_id=e.entity_id AND x.action IN ('hide','restore','redact')),0)")+" ORDER BY e.id DESC LIMIT 51",type,eid,before);
   return json({canRestore,revision,versions:rows.slice(0,50).map(e=>({id:e.id,action:e.action,date:e.created_at,actor:e.actor||'עורך',before:e.before_json?JSON.parse(e.before_json):null,after:e.after_json?JSON.parse(e.after_json):null})),more:rows.length>50});
  }
  if(path==='study/activity'){

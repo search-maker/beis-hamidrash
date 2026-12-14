@@ -47,6 +47,10 @@ try{
  await owner.locator('[name=thesis]').fill('עמדת בדיקה מתוך ממשק האתר');
  await owner.locator('#posForm [type=submit]').click();
  await expect(owner.locator('.post.mine')).toContainText('עמדת בדיקה מתוך ממשק האתר');
+ await expect(owner.locator('.post.mine [data-delete-content="position"]')).toBeVisible();
+ owner.once('dialog',d=>d.dismiss());
+ await owner.locator('.post.mine [data-delete-content="position"]').click();
+ await expect(owner.locator('.post.mine')).toContainText('עמדת בדיקה מתוך ממשק האתר');
  await expect(owner.locator('.evlocations,.forum-sources')).toHaveCount(0);
  await owner.locator('.post.mine [data-edit]').click();
  await owner.locator('[name=thesis]').fill('עמדה מעודכנת מתוך ממשק האתר — ב״מ עא ע״ב');await owner.locator('#posForm [type=submit]').click();

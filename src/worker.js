@@ -421,7 +421,7 @@ async function api(req, env) {
     const admin=user?.role==='admin'&&user.status==='approved'&&!!user.email_verified_at;
     if (!p || (p.hidden && !admin)) fail(404,'העמדה לא נמצאה.');
     await branchId(p.branch_id,db,admin);
-    const r=await db.prepare("SELECT snapshot FROM position_history WHERE position_id=? AND (?=1 OR created_at>COALESCE((SELECT MAX(created_at) FROM study_events WHERE entity_type='position' AND entity_id=? AND action IN ('hide','restore')),'')) ORDER BY id DESC LIMIT 100").bind(pid,admin?1:0,pid).all();
+    const r=await db.prepare("SELECT snapshot FROM position_history WHERE position_id=? AND (?=1 OR created_at>COALESCE((SELECT MAX(created_at) FROM study_events WHERE entity_type='position' AND entity_id=? AND action IN ('hide','restore','redact')),'')) ORDER BY id DESC LIMIT 100").bind(pid,admin?1:0,pid).all();
     return json({history:r.results.map(x=>JSON.parse(x.snapshot))});
   }
   if (path === 'comment') {
