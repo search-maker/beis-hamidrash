@@ -974,3 +974,33 @@ test('Evidence and editorial summaries can be removed with appropriate safeguard
  assert.equal((await guest.call('branch?id='+bid)).data.editorial,null);
  assert(!JSON.stringify((await guest.call('community/latest')).data).includes('תקציר מיוחד להסרה'));
 });
+
+test('Author deletion has a thirty-minute exception; moderator deletion and editing leave no public trace',async t=>{
+ const {mf,db}=await instance();t.after(()=>mf.dispose());
+ const owner=client(mf,'192.0.2.240'),member=client(mf,'192.0.2.241'),guest=client(mf,'192.0.2.242');
+ const o=await owner.call('register','POST',registration('silent-owner',{adminCode:setupCode}));
+ const m=await member.call('register','POST',registration('silent-member'));
+ assert.equal(o.status,200);assert.equal(m.status,200);
+ assert.equal((await owner.call('admin/user','POST',{id:m.data.me.id,status:'approved'})).status,200);
+ const create=async thesis=>{assert.equal((await member.call('position','PUT',position({thesis}))).status,200);return (await guest.call('branch?id='+bid)).data.positions.find(p=>p.userId===m.data.me.id)};
+ const remove=async(who,p)=>who.call('study/delete','POST',{type:'position',id:p.id,expectedUpdatedAt:p.updatedAt});
+ const feed=async()=>(await guest.call('community/latest')).data.events;
+ let p=await create('מחיקה מיידית בלי מענה');
+ assert.equal((await remove(member,p)).status,200);
+ assert(!(await feed()).some(e=>e.entityId===p.id));
+ assert.equal((await guest.call('study/history?type=position&id='+p.id)).status,404);
+ p=await create('דברים שנכתבו לפני שעה');
+ await db.prepare("UPDATE positions SET created_at=? WHERE id=?").bind(new Date(Date.now()-3600000).toISOString(),p.id).run();
+ assert.equal((await remove(member,p)).status,200);
+ assert((await feed()).some(e=>e.entityId===p.id&&e.action==='author-delete'&&e.before.thesis==='דברים שנכתבו לפני שעה'));
+ p=await create('תוכן שהגבאי מסיר');
+ assert.equal((await owner.call('study/edit','PUT',{...position({thesis:'תוכן ראוי'}),type:'position',id:p.id,expectedUpdatedAt:p.updatedAt,redact:false})).status,200);
+ for(const who of [guest,member,owner]){
+  const h=await who.call('study/history?type=position&id='+p.id);assert.equal(h.status,200);assert.equal(h.data.versions.length,0);
+  const activity=await who.call('study/activity?nodeId='+bid);assert(!activity.data.events.some(e=>e.entityId===p.id));
+ }
+ p=(await guest.call('branch?id='+bid)).data.positions.find(x=>x.id===p.id);
+ assert.equal((await remove(owner,p)).status,200);
+ assert(!(await feed()).some(e=>e.entityId===p.id));
+ assert.equal((await guest.call('study/history?type=position&id='+p.id)).status,404);
+});

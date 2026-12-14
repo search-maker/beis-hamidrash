@@ -28,15 +28,16 @@ export async function communityApi(path,{db,user,d,url,h,admin,readNode,topicMet
   return p;
  };
  if(path==='community/proof'){
-  const r=await resource(q('id'),admin);
+  const showHidden=admin&&q('public')!=='1';
+  const r=await resource(q('id'),showHidden);
   let offset=Number(q('offset')||0);if(!Number.isSafeInteger(offset)||offset<0||offset>1000000)fail(400,'ערך לא תקין.');
   const focus=q('focus');
   if(focus){
-   const p=await getReply(focus,admin);if(p.resource_id!==r.id)fail(404,'התגובה אינה שייכת לראיה.');
-   const preceding=await first(db,"SELECT COUNT(*) AS count FROM study_proof_posts pp JOIN study_resources pr ON pr.id=pp.resource_id JOIN study_nodes pn ON pn.id=pp.branch_id WHERE pp.resource_id=? "+(admin?'':'AND '+proofVisible('pp','pr','pn'))+" AND (pp.created_at<? OR (pp.created_at=? AND pp.id<?))",r.id,p.created_at,p.created_at,p.id);
+   const p=await getReply(focus,showHidden);if(p.resource_id!==r.id)fail(404,'התגובה אינה שייכת לראיה.');
+   const preceding=await first(db,"SELECT COUNT(*) AS count FROM study_proof_posts pp JOIN study_resources pr ON pr.id=pp.resource_id JOIN study_nodes pn ON pn.id=pp.branch_id WHERE pp.resource_id=? "+(showHidden?'':'AND '+proofVisible('pp','pr','pn'))+" AND (pp.created_at<? OR (pp.created_at=? AND pp.id<?))",r.id,p.created_at,p.created_at,p.id);
    offset=Math.floor(preceding.count/100)*100;
   }
-  const rows=await all(db,'SELECT pp.*,u.display_name FROM study_proof_posts pp JOIN study_resources pr ON pr.id=pp.resource_id JOIN study_nodes pn ON pn.id=pp.branch_id JOIN users u ON u.id=pp.user_id WHERE pp.resource_id=? '+(admin?'':'AND '+proofVisible('pp','pr','pn'))+' ORDER BY pp.created_at,pp.id LIMIT 101 OFFSET ?',r.id,offset);
+  const rows=await all(db,'SELECT pp.*,u.display_name FROM study_proof_posts pp JOIN study_resources pr ON pr.id=pp.resource_id JOIN study_nodes pn ON pn.id=pp.branch_id JOIN users u ON u.id=pp.user_id WHERE pp.resource_id=? '+(showHidden?'':'AND '+proofVisible('pp','pr','pn'))+' ORDER BY pp.created_at,pp.id LIMIT 101 OFFSET ?',r.id,offset);
   const votes=await all(db,'SELECT v.verdict,u.display_name,u.id AS user_id FROM study_votes v JOIN users u ON u.id=v.user_id WHERE v.resource_id=? AND v.resource_updated_at=? ORDER BY u.display_name,u.id LIMIT 501',r.id,r.updated_at);
   return json({offset,replies:rows.slice(0,100).map(proofView),more:rows.length>100,votes:votes.slice(0,500).map(v=>({verdict:v.verdict,name:v.display_name,userId:v.user_id})),votesLimited:votes.length>500});
  }

@@ -14,7 +14,7 @@ const all=(db,s,...a)=>db.prepare(s).bind(...a).all().then(r=>r.results);
 const first=(db,s,...a)=>db.prepare(s).bind(...a).first();
 const active=n=>n+".archived=0 AND NOT EXISTS(SELECT 1 FROM study_nodes anc WHERE anc.id IN ("+n+".parent_id,"+n+".topic_id) AND anc.archived=1)";
 const livingEvent="(e.entity_type<>'editorial' OR EXISTS(SELECT 1 FROM editorials ed WHERE ed.branch_id=e.entity_id)) AND ("+active("n")+") AND (e.entity_type<>'proof' OR EXISTS(SELECT 1 FROM study_proof_posts pp JOIN study_resources pr ON pr.id=pp.resource_id JOIN study_nodes pn ON pn.id=pp.branch_id WHERE pp.id=e.entity_id AND "+proofVisible('pp','pr','pn')+")) AND (e.entity_type<>\'resource\' OR EXISTS(SELECT 1 FROM study_resources r WHERE r.id=e.entity_id AND r.archived=0)) AND (e.entity_type NOT IN ('position','comment','summary') OR (e.entity_type='position' AND EXISTS(SELECT 1 FROM positions p WHERE p.id=e.entity_id AND p.hidden=0)) OR (e.entity_type='summary' AND EXISTS(SELECT 1 FROM study_summaries s WHERE s.id=e.entity_id AND s.hidden=0)) OR (e.entity_type='comment' AND EXISTS(SELECT 1 FROM comments c LEFT JOIN positions p ON p.id=c.target_id WHERE c.id=e.entity_id AND "+commentVisible('c','p')+")))";
-const publicEvent="e.action NOT IN ('hide','restore','redact','delete') AND e.id>COALESCE((SELECT MAX(x.id) FROM study_events x WHERE x.entity_type=e.entity_type AND x.entity_id=e.entity_id AND x.action IN ('hide','restore','redact','delete')),0) AND (("+livingEvent+") OR (e.action='author-delete' AND "+active('n')+"))";
+const publicEvent="e.action NOT IN ('hide','restore','redact','delete') AND e.id>COALESCE((SELECT MAX(x.id) FROM study_events x WHERE x.entity_type=e.entity_type AND x.entity_id=e.entity_id AND x.action IN ('hide','restore','redact','delete')),0) AND (("+livingEvent+") OR (e.action='author-delete' AND ("+active('n')+" OR (e.entity_type='node' AND n.kind='branch' AND NOT EXISTS(SELECT 1 FROM study_nodes a WHERE a.id IN (n.parent_id,n.topic_id) AND a.archived=1)))))";
 const qualifying="(w.level=3 OR (w.level=2 AND e.action IN ('create','restore')) OR (w.level>=1 AND (e.target_user_id=w.user_id OR e.author_id=w.user_id)))";
 const eventVisible=publicEvent;
 const eventSelect="SELECT e.id,e.node_id,e.topic_id,e.entity_type,e.entity_id,e.action,e.created_at,actor.display_name AS actor,n.kind,n.payload FROM study_events e JOIN study_nodes n ON n.id=e.node_id LEFT JOIN users actor ON actor.id=e.actor_id ";
@@ -87,7 +87,12 @@ export async function studyApi(path,{db,user,d,url,env,h}) {
   const eligible=await first(db,'SELECT id FROM study_nodes WHERE id=? AND '+branchDeleteGuard,n.id);
   if(!deleting)return json({allowed:!!eligible,revision:n.updated_at});
   if(!eligible)fail(409,'כבר נכתבו בענף דברי משתתפים אחרים או נוצרו אליו הפניות. יש לפנות לגבאי.');
-  const r=await db.prepare('UPDATE study_nodes SET archived=1,updated_at=?,edited_by=? WHERE id=? AND created_by=? AND archived=0 AND updated_at=? AND '+branchDeleteGuard).bind(stamp(n.updated_at),user.id,n.id,user.id,d.expectedUpdatedAt||'').run();
+  const at=stamp(n.updated_at);
+  const original=await first(db,"SELECT MIN(created_at) AS at FROM study_events WHERE entity_type='node' AND entity_id=? AND action='create'",n.id);
+  const late=!original?.at||Date.now()-Date.parse(original.at)>=1800000;
+  const statements=[db.prepare('UPDATE study_nodes SET archived=1,updated_at=?,edited_by=? WHERE id=? AND created_by=? AND archived=0 AND updated_at=? AND '+branchDeleteGuard).bind(at,user.id,n.id,user.id,d.expectedUpdatedAt||'')];
+  if(late)statements.push(db.prepare("UPDATE study_events SET action='author-delete',author_id=? WHERE id=(SELECT MAX(id) FROM study_events WHERE entity_type='node' AND entity_id=?) AND action='hide' AND EXISTS(SELECT 1 FROM study_nodes WHERE id=? AND archived=1 AND updated_at=?)").bind(user.id,n.id,n.id,at));
+  const [r]=await db.batch(statements);
   if(!r.meta.changes)fail(409,'הענף השתנה או שנוספו בו דברים. רעננו.');
   return json({ok:true});
  }
@@ -175,7 +180,13 @@ export async function studyApi(path,{db,user,d,url,env,h}) {
   const eligible=admin||r.created_by===user.id&&!!await first(db,'SELECT id FROM study_resources WHERE id=? AND '+guard,rid);
   if(!deleting)return json({allowed:eligible,revision:r.updated_at});
   if(!eligible)fail(403,'אין הרשאה להסיר ראיה זו, או שכבר השתתפו בבירורה אחרים. פנו לגבאי.');
-  const result=await db.prepare('UPDATE study_resources SET archived=1,updated_at=?,edited_by=? WHERE id=? AND archived=0 AND updated_at=? '+(admin?'':' AND created_by=? AND '+guard)).bind(stamp(r.updated_at),user.id,rid,d.expectedUpdatedAt||'',...(admin?[]:[user.id])).run();
+  const moderator=admin&&(r.created_by!==user.id||d.asModerator===true);
+  if(!moderator&&!await first(db,'SELECT id FROM study_resources WHERE id=? AND '+guard,rid))fail(409,'כבר השתתפו בבירור הראיה אחרים. יש לפנות לגבאי.');
+  const at=stamp(r.updated_at),original=await first(db,"SELECT MIN(created_at) AS at FROM study_events WHERE entity_type='resource' AND entity_id=? AND action='create'",rid);
+  const late=!original?.at||Date.now()-Date.parse(original.at)>=1800000;
+  const statements=[db.prepare('UPDATE study_resources SET archived=1,updated_at=?,edited_by=? WHERE id=? AND archived=0 AND updated_at=? '+(moderator?'':' AND created_by=? AND '+guard)).bind(at,user.id,rid,d.expectedUpdatedAt||'',...(moderator?[]:[user.id]))];
+  if(!moderator&&late)statements.push(db.prepare("UPDATE study_events SET action='author-delete',author_id=? WHERE id=(SELECT MAX(id) FROM study_events WHERE entity_type='resource' AND entity_id=?) AND action='hide' AND EXISTS(SELECT 1 FROM study_resources WHERE id=? AND archived=1 AND updated_at=?)").bind(user.id,rid,rid,at));
+  const [result]=await db.batch(statements);
   if(!result.meta.changes)fail(409,'הראיה השתנתה. רעננו לפני הסרה.');
   return json({ok:true});
  }
@@ -241,10 +252,10 @@ export async function studyApi(path,{db,user,d,url,env,h}) {
  if(path==='study/summaries'){
   const t=await getTopic();let offset=safeNumber(q('offset')??0,0,0,1000000);
   const focus=q('focus');
-  if(focus){const found=await first(db,"SELECT * FROM study_summaries WHERE topic_id=? AND id=? AND (?=1 OR hidden=0)",t.id,focus,admin?1:0);if(!found)fail(404,'התמצית אינה גלויה.');const earlier=await first(db,"SELECT COUNT(*) AS count FROM study_summaries WHERE topic_id=? AND (?=1 OR hidden=0) AND (created_at<? OR (created_at=? AND id<?))",t.id,admin?1:0,found.created_at,found.created_at,found.id);offset=Math.floor(earlier.count/100)*100}
-  const rows=await all(db,'SELECT s.*,u.display_name FROM study_summaries s JOIN users u ON u.id=s.user_id WHERE s.topic_id=? AND (?=1 OR s.hidden=0) ORDER BY s.created_at,s.id LIMIT 101 OFFSET ?',t.id,admin?1:0,offset);
+  if(focus){const found=await first(db,"SELECT * FROM study_summaries WHERE topic_id=? AND id=? AND (?=1 OR hidden=0)",t.id,focus,admin&&q('public')!=='1'?1:0);if(!found)fail(404,'התמצית אינה גלויה.');const earlier=await first(db,"SELECT COUNT(*) AS count FROM study_summaries WHERE topic_id=? AND (?=1 OR hidden=0) AND (created_at<? OR (created_at=? AND id<?))",t.id,admin&&q('public')!=='1'?1:0,found.created_at,found.created_at,found.id);offset=Math.floor(earlier.count/100)*100}
+  const rows=await all(db,'SELECT s.*,u.display_name FROM study_summaries s JOIN users u ON u.id=s.user_id WHERE s.topic_id=? AND (?=1 OR s.hidden=0) ORDER BY s.created_at,s.id LIMIT 101 OFFSET ?',t.id,admin&&q('public')!=='1'?1:0,offset);
   const mine=user?await first(db,'SELECT s.*,u.display_name FROM study_summaries s JOIN users u ON u.id=s.user_id WHERE s.topic_id=? AND s.user_id=?',t.id,user.id):null;
-  return json({offset,summaries:rows.slice(0,100).map(summaryView),mine:mine?summaryView(mine):null,more:rows.length>100});
+  return json({offset,summaries:rows.slice(0,100).map(summaryView),mine:mine&&(!mine.hidden||admin&&q('public')!=='1')?summaryView(mine):null,more:rows.length>100});
  }
  if(path==='study/summary'){
   requireUser(user,false,true);
@@ -356,7 +367,7 @@ export async function studyApi(path,{db,user,d,url,env,h}) {
   if(restoring)requireUser(user,false,true);
   const type=choice(restoring?d.type:q('type'),['position','comment','summary','editorial','node','resource','proof']),eid=restoring?text(d,'id',160,true):q('id');
   if(!restoring&&!privateHistory){
-   const tomb=await first(db,"SELECT e.*,n.archived FROM study_events e JOIN study_nodes n ON n.id=e.node_id WHERE e.entity_type=? AND e.entity_id=? AND e.action='author-delete' AND "+active('n')+" AND e.id>COALESCE((SELECT MAX(x.id) FROM study_events x WHERE x.entity_type=e.entity_type AND x.entity_id=e.entity_id AND x.action IN ('hide','restore','redact','delete')),0) ORDER BY e.id DESC LIMIT 1",type,eid);
+   const tomb=await first(db,"SELECT e.*,n.archived FROM study_events e JOIN study_nodes n ON n.id=e.node_id WHERE e.entity_type=? AND e.entity_id=? AND e.action='author-delete' AND ("+active('n')+" OR (e.entity_type='node' AND n.kind='branch' AND NOT EXISTS(SELECT 1 FROM study_nodes a WHERE a.id IN (n.parent_id,n.topic_id) AND a.archived=1))) AND e.id>COALESCE((SELECT MAX(x.id) FROM study_events x WHERE x.entity_type=e.entity_type AND x.entity_id=e.entity_id AND x.action IN ('hide','restore','redact','delete')),0) ORDER BY e.id DESC LIMIT 1",type,eid);
    if(tomb){
     const before=safeNumber(q('before')??Number.MAX_SAFE_INTEGER,Number.MAX_SAFE_INTEGER,1,Number.MAX_SAFE_INTEGER);
     const rows=await all(db,"SELECT e.*,u.display_name AS actor FROM study_events e LEFT JOIN users u ON u.id=e.actor_id WHERE e.entity_type=? AND e.entity_id=? AND e.id<? AND e.action NOT IN ('hide','restore','redact','delete') AND e.id>COALESCE((SELECT MAX(x.id) FROM study_events x WHERE x.entity_type=e.entity_type AND x.entity_id=e.entity_id AND x.action IN ('hide','restore','redact','delete')),0) ORDER BY e.id DESC LIMIT 51",type,eid,before);
