@@ -276,7 +276,8 @@ test('Study platform: structure, history, comparison, summaries and watches pres
   assert.equal((await a.call('study/structure','PUT',edit)).status,403);
   assert.equal((await owner.call('study/structure','PUT',edit)).status,200);
   assert.equal((await owner.call('study/structure','PUT',edit)).status,409);
-  const hist=await visitor.call('study/history?type=node&id='+bid);
+  const publicHist=await visitor.call('study/history?type=node&id='+bid);assert.equal(publicHist.data.versions.length,0);
+  const hist=await owner.call('study/history?type=node&id='+bid+'&private=1');
   assert.equal(hist.status,200);assert.equal(hist.data.versions[0].before.payload.title,original.payload.title);
   assert.equal(hist.data.versions[0].after.payload.title,'כותרת מתוקנת');
   const made=await owner.call('study/structure','PUT',{kind:'branch',parentId:chapter.id,rank:1000,archived:false,payload:{title:'ענף חדש',shortTitle:'חדש',subtitle:'',summary:'נושא לבירור',editorNote:'',status:'open',agreements:[],questions:[],arguments:[],references:[],related:[]}});
@@ -291,7 +292,7 @@ test('Study platform: structure, history, comparison, summaries and watches pres
   assert.equal((await a.call('study/resource','PUT',body)).status,403);
   assert.equal((await owner.call('study/resource','PUT',body)).status,200);
   assert.equal((await owner.call('study/resource','PUT',body)).status,409);
-  assert.equal((await visitor.call('study/history?type=resource&id='+encodeURIComponent(ev.id))).data.versions[0].after.payload.claim,'ראיה מתוקנת');
+  assert.equal((await owner.call('study/history?type=resource&id='+encodeURIComponent(ev.id)+'&private=1')).data.versions[0].after.payload.claim,'ראיה מתוקנת');
   const edited=(await owner.call('study/tree?all=1')).data.resources.find(x=>x.id===ev.id);
   assert.equal((await owner.call('study/resource','PUT',{...body,payload:edited.payload,archived:true,expectedUpdatedAt:edited.updatedAt})).status,200);
   assert(!(await visitor.call('study/tree')).data.resources.some(x=>x.id===ev.id));
@@ -329,13 +330,14 @@ test('Study platform: structure, history, comparison, summaries and watches pres
   let c=(await visitor.call('branch?id='+bid)).data.comments[0];
   assert.equal((await owner.call('study/edit','PUT',{...body,text:'עריכת המנהל',expectedUpdatedAt:c.updatedAt})).status,200);
   c=(await visitor.call('branch?id='+bid)).data.comments[0];assert.equal(c.userId,buid);
-  const h=(await visitor.call('study/history?type=comment&id='+c.id)).data.versions;
+  assert.equal((await visitor.call('study/history?type=comment&id='+c.id)).data.versions.length,0);
+  const h=(await owner.call('study/history?type=comment&id='+c.id+'&private=1')).data.versions;
   assert.equal(h[0].actor,'study-owner');assert.equal(h[0].before.text,'תשובה מתוקנת');
   const pBody={type:'position',id:ap.id,side:ap.side,thesis:'עריכה על ידי עורך',evidence:ap.evidence,rebuttal:ap.rebuttal,sources:ap.sources,status:ap.status,expectedUpdatedAt:ap.updatedAt};
   assert.equal((await b.call('study/edit','PUT',pBody)).status,403);
   assert.equal((await owner.call('study/edit','PUT',pBody)).status,200);
   const p=(await visitor.call('branch?id='+bid)).data.positions.find(x=>x.id===ap.id);assert.equal(p.userId,aid);
-  assert.equal((await visitor.call('study/history?type=position&id='+p.id)).data.versions[0].actor,'study-owner');
+  assert.equal((await owner.call('study/history?type=position&id='+p.id+'&private=1')).data.versions[0].actor,'study-owner');
  });
  await t.test('Watch levels, private inbox, opt-out and reading cursor',async()=>{
   const inbox=await a.call('study/inbox');assert(inbox.data.unread>=1);
@@ -855,9 +857,9 @@ test('Authors can delete their own contributions, moderators can delete any, and
  const old=await visitor.call('history?id='+p.id);assert(!JSON.stringify(old.data).includes('קטע להסרה'));
  const feed=(await visitor.call('community/latest')).data;
  assert(!JSON.stringify(feed).includes('קטע להסרה'));
- assert(feed.events.some(e=>e.entityId===p.id&&e.action==='redact'&&!e.before&&!e.after));
+ assert(!feed.events.some(e=>e.entityId===p.id));
 
- const adminHistory=await owner.call('study/history?type=position&id='+p.id);assert(JSON.stringify(adminHistory.data).includes('קטע להסרה'));
+ const adminHistory=await owner.call('study/history?type=position&id='+p.id+'&private=1');assert(JSON.stringify(adminHistory.data).includes('קטע להסרה'));
  p=(await branch()).positions.find(x=>x.id===p.id);
  assert.equal((await owner.call('comment','POST',{branchId:bid,targetId:p.id,text:'דברי מנהל שנשארים'})).status,200);
  const comment=(await branch()).comments.find(x=>x.userId===o.data.me.id);
@@ -866,9 +868,10 @@ test('Authors can delete their own contributions, moderators can delete any, and
  assert.equal((await remove(member,'position',p,'stale')).status,409);
  assert.equal((await remove(member,'position',p)).status,200);
  let data=await branch();assert(!data.positions.some(x=>x.id===p.id));assert(data.comments.some(x=>x.id===comment.id&&x.targetId===null));assert.equal(data.comments.length,2);
- assert.equal((await visitor.call('study/history?type=position&id='+p.id)).status,404);
+ assert.equal((await visitor.call('study/history?type=position&id='+p.id)).status,200);
+ assert.equal((await visitor.call('study/history?type=position&id='+p.id)).data.versions[0].action,'author-delete');
  assert.equal((await member.call('position','PUT',position({thesis:'נוסח חדש אחרי מחיקה'}))).status,200);
- assert(!(await visitor.call('community/latest')).data.events.some(e=>e.entityId===p.id));
+ assert((await visitor.call('community/latest')).data.events.some(e=>e.entityId===p.id&&e.action==='author-delete'&&e.before.thesis==='ועוד דברים'));
  let newPosition=(await branch()).positions.find(x=>x.userId===m.data.me.id);
  assert.equal((await member.call('position','PUT',position({thesis:'נוסח מתוקן',expectedUpdatedAt:newPosition.updatedAt}))).status,200);
  const edited=(await visitor.call('community/latest')).data.events.find(e=>e.entityId===newPosition.id&&e.action==='edit');
@@ -892,7 +895,7 @@ test('Authors can delete their own contributions, moderators can delete any, and
  const rows=await read();assert.equal((await remove(member,'proof',rows.find(x=>x.id===b.data.id))).status,403);
  assert.equal((await remove(member,'proof',rows.find(x=>x.id===a.data.id))).status,200);
  const surviving=await read();assert.equal(surviving.length,1);assert.equal(surviving[0].id,b.data.id);assert.equal(surviving[0].parentId,null);assert.equal(surviving[0].depth,0);
- assert.equal((await db.prepare("SELECT COUNT(*) AS c FROM study_events WHERE action='delete'").first()).c,4);
+ assert.equal((await db.prepare("SELECT COUNT(*) AS c FROM study_events WHERE action IN ('delete','author-delete')").first()).c,4);
 });
 
 test('Author branch removal is conditional, reports remain private, and the activity feed is filterable',async t=>{

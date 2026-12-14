@@ -155,7 +155,7 @@ function deleteContentButton(type,p){
 }
 async function deleteContent(type,p,reload){
  if(!p||!gate())return;
- if(!confirm('למחוק את הפריט בשלמותו? דברי יתר הכותבים יישארו. המחיקה תירשם ביומן המנהל.'))return;
+ if(!confirm('למחוק את הפריט? דברי יתר הכותבים יישארו. מחיקת הכותב לאחר חצי שעה או לאחר מענה תוצג בהיסטוריה; מחיקת גבאי אינה מוצגת לציבור.'))return;
  try{
   await api('study/delete','POST',{type,id:p.id,expectedUpdatedAt:p.updatedAt||p.createdAt});
   await reload();toast('הפריט נמחק.');
@@ -574,8 +574,8 @@ async function proofReplyForm(r,p,kind,quotation=''){
 function editProofReply(r,p){
  if(!gate())return;
  const adminEdit=me.role==='admin';
- modal('עריכת דברים',`<form class="formgrid" id="proofEditForm">${sel('סוג הדברים','kind',proofKinds,p.kind)}${area('תוכן','body',p.body,'required maxlength="12000" rows="7"')}${adminEdit?area('ציטוט — אפשר לקצר או להסיר','quotation',p.quotation,'maxlength="4000"')+'<label><input type="checkbox" name="redact" checked> הסרת הנוסח הקודם גם מן ההיסטוריה הציבורית (יישמר למנהל בלבד)</label>':''}${end('שמירה')}</form>`);
- wire('#proofEditForm',async f=>{await api('community/edit-reply','PUT',{id:p.id,kind:val(f,'kind'),body:val(f,'body'),expectedUpdatedAt:p.updatedAt,...(adminEdit?{quotation:val(f,'quotation'),redact:f.has('redact')}: {})});await openProof(r.id)});
+ modal('עריכת דברים',`<form class="formgrid" id="proofEditForm">${sel('סוג הדברים','kind',proofKinds,p.kind)}${area('תוכן','body',p.body,'required maxlength="12000" rows="7"')}${adminEdit?area('ציטוט — אפשר לקצר או להסיר','quotation',p.quotation,'maxlength="4000"')+'<p class="muted">עריכת גבאי אינה מוצגת בהיסטוריה הציבורית.</p>':''}${end('שמירה')}</form>`);
+ wire('#proofEditForm',async f=>{await api('community/edit-reply','PUT',{id:p.id,kind:val(f,'kind'),body:val(f,'body'),expectedUpdatedAt:p.updatedAt,...(adminEdit?{quotation:val(f,'quotation'),redact:adminEdit}: {})});await openProof(r.id)});
 }
 let latestObserver=null;
 async function latestStudy(before=null,unread=false,filters={topicId:'',author:''}){
@@ -912,11 +912,11 @@ async function editStudySummary(s=null,adminEdit=false){
   if(topic.id!==tid)return;
   if(s?.hidden&&!adminEdit){toast('התמצית הוסרה על ידי מנהל.');return}
   const chosen=new Set(s?.refs||[]);
-  modal(adminEdit?'עריכת תמצית של '+s.name:'תמצית שיטתי בסוגיה',`<form class="formgrid" id="studySummaryForm"><p class="muted">${adminEdit?'העריכה תירשם על שם המנהל; שם המחבר המקורי נשמר.':'תמצית אחת לסוגיה. אפשר לערוך אותה לאחר הפלפול; הגרסאות נשמרות.'}</p>${area('תמצית השיטה, ראיותיה והיישובים לקושיות','body',s?.body||'','required maxlength="20000" rows="10"')}<h3>הפניות לפרקים וענפים</h3><div class="study-ref-picker">${topic.chapters.map(c=>`<details ${chosen.has(c.id)||c.branches.some(b=>chosen.has(b.id))?'open':''}><summary>${esc(c.title)}</summary><label><input name="refs" type="checkbox" value="${esc(c.id)}" ${chosen.has(c.id)?'checked':''}> הפניה לכל הפרק</label>${c.branches.map(b=>`<label><input name="refs" type="checkbox" value="${esc(b.id)}" ${chosen.has(b.id)?'checked':''}> ${esc(b.shortTitle||b.title)}</label>`).join('')}</details>`).join('')}</div>${adminEdit?'<label><input type="checkbox" name="redact" checked> הסרת הנוסח הקודם גם מן ההיסטוריה הציבורית (יישמר למנהל בלבד)</label>':''}${end('שמירת התמצית')}</form>`);
+  modal(adminEdit?'עריכת תמצית של '+s.name:'תמצית שיטתי בסוגיה',`<form class="formgrid" id="studySummaryForm"><p class="muted">${adminEdit?'העריכה תירשם על שם המנהל; שם המחבר המקורי נשמר.':'תמצית אחת לסוגיה. אפשר לערוך אותה לאחר הפלפול; הגרסאות נשמרות.'}</p>${area('תמצית השיטה, ראיותיה והיישובים לקושיות','body',s?.body||'','required maxlength="20000" rows="10"')}<h3>הפניות לפרקים וענפים</h3><div class="study-ref-picker">${topic.chapters.map(c=>`<details ${chosen.has(c.id)||c.branches.some(b=>chosen.has(b.id))?'open':''}><summary>${esc(c.title)}</summary><label><input name="refs" type="checkbox" value="${esc(c.id)}" ${chosen.has(c.id)?'checked':''}> הפניה לכל הפרק</label>${c.branches.map(b=>`<label><input name="refs" type="checkbox" value="${esc(b.id)}" ${chosen.has(b.id)?'checked':''}> ${esc(b.shortTitle||b.title)}</label>`).join('')}</details>`).join('')}</div>${adminEdit?'<p class="muted">עריכת גבאי אינה מוצגת בהיסטוריה הציבורית.</p>':''}${end('שמירת התמצית')}</form>`);
   if(adminEdit)$('#studySummaryForm').dataset.noDraft='true';
   wire('#studySummaryForm',async f=>{
    const payload={body:val(f,'body'),refs:f.getAll('refs'),expectedUpdatedAt:s?.updatedAt||null};
-   await api(adminEdit?'study/edit':'study/summary','PUT',adminEdit?{...payload,type:'summary',id:s.id,redact:f.has('redact')}:{...payload,topicId:tid});
+   await api(adminEdit?'study/edit':'study/summary','PUT',adminEdit?{...payload,type:'summary',id:s.id,redact:adminEdit}:{...payload,topicId:tid});
    close();toast('התמצית נשמרה.');if($('#studySummarySection'))fillStudySummaries($('#studySummarySection'),tid);await studySummaries();
   });
  }catch(e){toast(e.message)}
@@ -940,16 +940,18 @@ async function studyCompare(){
 }
 function studyEventLabel(e){
  const types={position:'עמדה',comment:'תגובה',summary:'תמצית',editorial:'תקציר',node:'מבנה הסוגיה',resource:'ראיה או מפת שיטות',proof:'פלפול על ראיה'};
- const actions={create:'נוסף',edit:'נערך',hide:'הוסר',restore:'הושב',delete:'נמחק',redact:'הוסרו קטעים'};
+ const actions={create:'נוסף',edit:'נערך',hide:'הוסר',restore:'הושב',delete:'נמחק',redact:'הוסרו קטעים','author-delete':'נמחק בידי הכותב'};
  return (types[e.type]||e.type)+' · '+(actions[e.action]||e.action);
 }
 function studyEventRow(e){
- return `<div class="study-event ${e.unread?'study-unread':''}"><div><strong>${esc(e.title)}</strong><small>${esc(studyEventLabel(e))} · ${esc(e.actor)} · ${esc(fmt(e.date))}</small></div><div class="study-buttons"><button class="mini-btn" data-event-nav="${esc(e.id)}">לפתיחה</button><button class="mini-btn" data-event-hist="${esc(e.id)}">גרסאות</button>${reportLink(e.type==='editorial'?'node':e.type,e.type==='editorial'?e.nodeId:e.entityId)}</div></div>`;
+ if(['redact','delete','hide','restore'].includes(e.action))return '';
+ return `<div class="study-event ${e.unread?'study-unread':''}"><div><strong>${esc(e.title)}</strong><small>${esc(studyEventLabel(e))} · ${esc(e.actor)} · ${esc(fmt(e.date))}</small></div><div class="study-buttons">${e.action==='author-delete'?'':`<button class="mini-btn" data-event-nav="${esc(e.id)}">לפתיחה</button>`}<button class="mini-btn" data-event-hist="${esc(e.id)}">גרסאות</button>${reportLink(e.type==='editorial'?'node':e.type,e.type==='editorial'?e.nodeId:e.entityId)}</div></div>`;
 }
 function latestEventMarkup(e){
  const topicLine=e.topicTitle&&e.topicTitle!==e.title?`<div class="muted latest-topic">${esc(e.topicTitle)}</div>`:'';
  let content;
- if(e.action==='redact')content='<p class="muted">קטעים הוסרו בידי הגבאי. לעיון בנוסח הנוכחי לחצו על פתיחת הדברים.</p>';
+ if(['redact','delete','hide','restore'].includes(e.action))return '';
+ if(e.action==='author-delete')content=historyDiff(e.before,null);
  else if(e.before&&e.after)content=historyDiff(e.before,e.after);
  else if(e.after){
   const fields=[...historyFields(e.after).values()].filter(f=>f.value.trim()&&!['הוסר','סדר','מצב','צד'].includes(f.label));
@@ -1023,10 +1025,10 @@ async function editStudyItem(type,id){
  if(!p)return;
  const adminEdit=me.role==='admin'&&p.userId!==me.id;
  const bid=branch.id;
- modal(adminEdit?'עריכת מנהל — '+p.name:'עריכת דבריי',`<form class="formgrid" id="studyItemForm">${adminEdit?'<p class="pending">העריכה תירשם על שם המנהל, והמחבר המקורי יישמר.</p>':''}${type==='comment'?area('תוכן התגובה','text',p.text,'required maxlength="6000" rows="7"'):sel('צד','side',sideNames(branch),p.side)+area('תמצית','thesis',p.thesis,'required maxlength="5000"')+area('ראיות','evidence',p.evidence,'maxlength="12000"')+area('מענה','rebuttal',p.rebuttal,'maxlength="12000"')+area('מקורות','sources',p.sources.join('\n'),'maxlength="12500"')+sel('מצב','status',{open:'פתוחה לתגובה',partial:'נענתה חלקית',agreed:'הוסכמה',withdrawn:'נמשכה'},p.status)}${me.role==='admin'? (type==='comment'?area('ציטוט — אפשר לקצר או להסיר','quotation',p.quotation,'maxlength="4000"'):'')+'<label><input type="checkbox" name="redact" checked> הסרת הנוסח הקודם גם מן ההיסטוריה הציבורית (יישמר למנהל בלבד)</label>':''}${end('שמירת העריכה')}</form>`);
+ modal(adminEdit?'עריכת מנהל — '+p.name:'עריכת דבריי',`<form class="formgrid" id="studyItemForm">${adminEdit?'<p class="pending">העריכה תירשם על שם המנהל, והמחבר המקורי יישמר.</p>':''}${type==='comment'?area('תוכן התגובה','text',p.text,'required maxlength="6000" rows="7"'):sel('צד','side',sideNames(branch),p.side)+area('תמצית','thesis',p.thesis,'required maxlength="5000"')+area('ראיות','evidence',p.evidence,'maxlength="12000"')+area('מענה','rebuttal',p.rebuttal,'maxlength="12000"')+area('מקורות','sources',p.sources.join('\n'),'maxlength="12500"')+sel('מצב','status',{open:'פתוחה לתגובה',partial:'נענתה חלקית',agreed:'הוסכמה',withdrawn:'נמשכה'},p.status)}${me.role==='admin'? (type==='comment'?area('ציטוט — אפשר לקצר או להסיר','quotation',p.quotation,'maxlength="4000"'):'')+'<p class="muted">עריכת גבאי אינה מוצגת בהיסטוריה הציבורית.</p>':''}${end('שמירת העריכה')}</form>`);
  wire('#studyItemForm',async f=>{
   const d={id,type,expectedUpdatedAt:p.updatedAt||p.createdAt};
-  if(me.role==='admin'){d.redact=f.has('redact');if(type==='comment')d.quotation=val(f,'quotation');}
+  if(me.role==='admin'){d.redact=adminEdit;if(type==='comment')d.quotation=val(f,'quotation');}
   if(type==='comment')d.text=val(f,'text');
   else Object.assign(d,{side:val(f,'side'),thesis:val(f,'thesis'),evidence:val(f,'evidence'),rebuttal:val(f,'rebuttal'),sources:lines(val(f,'sources')),status:val(f,'status')});
   await api('study/edit','PUT',d);close();if(branch?.id===bid)await refresh();toast('העריכה נשמרה.');

@@ -77,12 +77,13 @@ export async function communityApi(path,{db,user,d,url,h,admin,readNode,topicMet
   requireUser(user,false,true);
   const p=await getReply(text(d,'id',80,true),admin);
   if(!admin&&p.user_id!==user.id)fail(403,'אין הרשאת עריכה.');
-  const redact=d.redact===true;if(redact&&!admin)fail(403,'פעולה זו מותרת למנהל בלבד.');
+  if(d.redact===true&&!admin)fail(403,'פעולה זו מותרת למנהל בלבד.');
+  const redact=admin&&d.hidden===undefined&&(p.user_id!==user.id||d.redact===true);
   let sets,args;
   if(d.hidden!==undefined){requireUser(user,true,true);if(typeof d.hidden!=='boolean')fail(400,'מצב לא תקין.');sets='hidden=?';args=[d.hidden?1:0]}
   else{sets='body=?,kind=?';args=[text(d,'body',12000,true),choice(d.kind,['support','objection','answer','question','clarification'])];if(d.quotation!==undefined){const quote=text(d,'quotation',4000);if(!admin||!String(p.quotation||'').includes(quote))fail(403,'ניתן להסיר מן הציטוט בלבד.');sets+=',quotation=?';args.push(quote)}}
   const at=stamp(p.updated_at),update=db.prepare('UPDATE study_proof_posts SET '+sets+',updated_at=?,edited_by=? WHERE id=? AND updated_at=?').bind(...args,at,user.id,p.id,d.expectedUpdatedAt||'');
-  if(redact){if(d.hidden!==undefined)fail(400,'אין לשלב הסרה ועריכה.');await guardedContent(db,{table:'study_proof_posts',row:p,revision:d.expectedUpdatedAt||'',guard:id(),ops:[update,redactionEvent(db,p,'proof',user.id,at)],fail});return json({ok:true});}
+  if(redact){if(d.hidden!==undefined)fail(400,'אין לשלב הסרה ועריכה.');await guardedContent(db,{table:'study_proof_posts',row:p,revision:d.expectedUpdatedAt||'',guard:id(),ops:[update,redactionEvent(db,p,'proof',user.id,at),db.prepare("UPDATE study_proof_posts SET quotation='' WHERE parent_id=? AND quotation<>'' AND instr(?,quotation)=0").bind(p.id,args[0])],fail});return json({ok:true});}
   const r=await update.run();
   if(!r.meta.changes)fail(409,'התגובה השתנתה. רעננו.');
   return json({ok:true});
@@ -167,7 +168,7 @@ export async function communityApi(path,{db,user,d,url,h,admin,readNode,topicMet
   // This feed is public even for administrators. Never return versions from
   // before the most recent moderation, redaction or deletion boundary.
   const cutoff="COALESCE((SELECT MAX(x.id) FROM study_events x WHERE x.entity_type=e.entity_type AND x.entity_id=e.entity_id AND x.action IN ('hide','restore','redact','delete')),0)";
-  const latestSelect=eventSelect.replace(" FROM study_events e",", e.author_id, (SELECT json_extract(t.payload,'$.title') FROM study_nodes t WHERE t.id=e.topic_id) AS topic_title, CASE WHEN e.entity_type='proof' THEN (SELECT pp.resource_id FROM study_proof_posts pp WHERE pp.id=e.entity_id) END AS resource_id, CASE WHEN e.entity_type='comment' THEN (SELECT c.quotation FROM comments c WHERE c.id=e.entity_id) WHEN e.entity_type='proof' THEN (SELECT pp.quotation FROM study_proof_posts pp WHERE pp.id=e.entity_id) END AS current_quote, CASE WHEN e.action IN ('create','edit') THEN e.before_json END AS latest_before, CASE WHEN e.action IN ('create','edit','restore') THEN e.after_json END AS latest_after FROM study_events e");
+  const latestSelect=eventSelect.replace(" FROM study_events e",", e.author_id, (SELECT json_extract(t.payload,'$.title') FROM study_nodes t WHERE t.id=e.topic_id) AS topic_title, CASE WHEN e.entity_type='proof' THEN (SELECT pp.resource_id FROM study_proof_posts pp WHERE pp.id=e.entity_id) END AS resource_id, CASE WHEN e.entity_type='comment' THEN (SELECT c.quotation FROM comments c WHERE c.id=e.entity_id) WHEN e.entity_type='proof' THEN (SELECT pp.quotation FROM study_proof_posts pp WHERE pp.id=e.entity_id) END AS current_quote, CASE WHEN e.action IN ('create','edit','author-delete') THEN e.before_json END AS latest_before, CASE WHEN e.action IN ('create','edit','restore') THEN e.after_json END AS latest_after FROM study_events e");
   const rows=await all(db,latestSelect+" WHERE e.id<? AND e.id>? AND "+publicEvent+" AND e.action NOT IN ('hide','delete') AND e.id>="+cutoff+" AND (? IS NULL OR e.topic_id=?) AND (? IS NULL OR instr(COALESCE(actor.display_name,''),?)>0) ORDER BY e.id DESC LIMIT 26",before,after,tid,tid,author,author);
   const snapshot=(raw,row)=>{
    if(!raw)return null;

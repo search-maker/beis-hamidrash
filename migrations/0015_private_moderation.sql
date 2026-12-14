@@ -1,0 +1,6 @@
+-- Moderator edits remain in the private audit only.
+UPDATE study_events SET action='redact' WHERE action='edit' AND EXISTS(SELECT 1 FROM users u WHERE u.id=actor_id AND u.role='admin') AND (entity_type='editorial' OR (entity_type='node' AND NOT EXISTS(SELECT 1 FROM study_nodes n WHERE n.id=entity_id AND n.created_by=actor_id)) OR (entity_type='resource' AND NOT EXISTS(SELECT 1 FROM study_resources r WHERE r.id=entity_id AND r.created_by=actor_id)) OR (author_id IS NOT NULL AND actor_id<>author_id));
+CREATE TRIGGER study_private_moderation_event AFTER INSERT ON study_events
+WHEN NEW.action='edit' AND EXISTS(SELECT 1 FROM users u WHERE u.id=NEW.actor_id AND u.role='admin') AND (NEW.entity_type='editorial' OR (NEW.entity_type='node' AND NOT EXISTS(SELECT 1 FROM study_nodes n WHERE n.id=NEW.entity_id AND n.created_by=NEW.actor_id)) OR (NEW.entity_type='resource' AND NOT EXISTS(SELECT 1 FROM study_resources r WHERE r.id=NEW.entity_id AND r.created_by=NEW.actor_id)) OR (NEW.author_id IS NOT NULL AND NEW.actor_id<>NEW.author_id))
+BEGIN UPDATE study_events SET action='redact' WHERE id=NEW.id; END;
+CREATE INDEX study_events_visibility_cutoff ON study_events(entity_type,entity_id,action,id);
