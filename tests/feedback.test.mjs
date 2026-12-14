@@ -17,6 +17,11 @@ test('feedback forum is public to read, approved to write, with one mutable vote
  assert.equal((await call('email/verify',{token:emailToken(mails,email)})).status,200);
  assert.equal((await call('feedback/create',payload,true,'https://evil.test')).status,403);
  const created=await call('feedback/create',payload);assert.equal(created.status,201);const id=created.data.id;
+ const newer=await call('feedback/create',{...payload,title:'Newer'});assert.equal(newer.status,201);
+ const other=newer.data.id;
+ await db.prepare("UPDATE feedback_topics SET created_at='2025-01-01T00:00:00.000Z',updated_at='2025-01-01T00:00:00.000Z' WHERE id=?").bind(id).run();
+ assert.equal((await call('feedback/topics?sort=latest')).data.topics[0].id,other);
+ assert.equal((await call('feedback/topics?sort=invalid')).status,400);
  assert.equal((await call('feedback/vote',{id,value:1})).data.votes.up,1);
  assert.equal((await call('feedback/vote',{id,value:1})).data.votes.up,1);
  const v=(await call('feedback/vote',{id,value:-1})).data.votes;assert.equal(v.up,0);assert.equal(v.down,1);
@@ -24,6 +29,9 @@ test('feedback forum is public to read, approved to write, with one mutable vote
  assert.equal((await call('feedback/vote',{id,value:9})).status,400);
  assert.equal((await call('feedback/reply',{id,body:'First response'})).status,201);
  const reply=await call('feedback/reply',{id,body:'Second response'});assert.equal(reply.status,201);
+ await db.prepare("UPDATE feedback_replies SET created_at='2030-01-01T00:00:00.000Z' WHERE topic_id=?").bind(id).run();
+ assert.equal((await call('feedback/topics?sort=latest')).data.topics[0].id,id);
+ assert.equal((await call('feedback/topics?sort=newest')).data.topics[0].id,other);
  let detail=await call('feedback/topic?id='+id,undefined,false);assert.equal(detail.data.replies.length,2);assert(!JSON.stringify(detail).includes(email));
  assert.equal((await call('feedback/moderate',{id,action:'hide-reply',replyId:reply.data.id,hidden:true})).status,200);
  detail=await call('feedback/topic?id='+id,undefined,false);assert.equal(detail.data.replies.length,1);
@@ -32,7 +40,7 @@ test('feedback forum is public to read, approved to write, with one mutable vote
  assert.equal((await call('feedback/vote',{id,value:1})).status,409);
  assert.equal((await call('feedback/moderate',{id,action:'hide-topic',hidden:true})).status,200);
  assert.equal((await call('feedback/topic?id='+id,undefined,false)).status,404);
- assert.equal((await call('feedback/topics',undefined,false)).data.topics.length,0);
- assert.equal((await call('feedback/topics')).data.topics.length,1);
+ assert.equal((await call('feedback/topics',undefined,false)).data.topics.length,1);
+ assert.equal((await call('feedback/topics')).data.topics.length,2);
  const html=await mf.dispatchFetch('https://example.test/feedback.html');assert.equal(html.status,200);assert.match(await html.text(),/בדק הבית/);
 });
