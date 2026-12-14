@@ -6,7 +6,7 @@ import { communityRoutes, communityApi, proofVisible, proofView, commentVisible 
 
 export const studyRoutes = {
  ...communityRoutes,...mergeRoutes,
- 'study/tree':'GET','study/directory':'GET','study/structure':'PUT','study/branch-delete':'POST','study/branch-delete-check':'GET','study/audit':'GET','study/metrics':'GET','study/questions':'GET','study/resource-delete':'POST','study/resource-delete-check':'GET','study/editorial-delete':'POST','study/resource':'PUT','study/compare':'GET','study/summaries':'GET',
+ 'study/tree':'GET','study/directory':'GET','study/structure':'PUT','study/branch-delete':'POST','study/branch-delete-check':'GET','study/audit':'GET','study/metrics':'GET','study/questions':'GET','study/resource-delete':'POST','study/resource-delete-check':'GET','study/editorial-delete':'POST','study/node-clear':'POST','study/resource':'PUT','study/compare':'GET','study/summaries':'GET',
  'study/summary':'PUT','study/delete':'POST','study/edit':'PUT','study/history':'GET','study/restore-version':'PUT','study/activity':'GET',
  'study/watches':'GET','study/watch':'PUT','study/inbox':'GET','study/read':'POST','study/progress':'GET','study/visit':'POST','study/report':'POST','study/reports':'GET','study/report-review':'PUT'
 };
@@ -137,7 +137,7 @@ export async function studyApi(path,{db,user,d,url,env,h}) {
   if(kind==='chapter'){payload.secondary=!!p.secondary;payload.intro=text(p,'intro',8000)}
   if(kind==='branch'){
    if(!admin){p.agreements=old.agreements||[];if(p.status==='agreed')p.status=old.status||'open';}
-   Object.assign(payload,{shortTitle:text(p,'shortTitle',200,true),subtitle:text(p,'subtitle',2000),summary:text(p,'summary',8000,true),editorNote:text(p,'editorNote',8000),status:choice(p.status,['open','disputed','agreed']),agreements:list(p,'agreements',8000),questions:list(p,'questions',8000)});
+   Object.assign(payload,{shortTitle:text(p,'shortTitle',200,true),subtitle:text(p,'subtitle',2000),summary:text(p,'summary',8000),editorNote:text(p,'editorNote',8000),status:choice(p.status,['open','disputed','agreed']),agreements:list(p,'agreements',8000),questions:list(p,'questions',8000)});
    if(!Array.isArray(p.arguments)||p.arguments.length>30||!Array.isArray(p.references)||p.references.length>100)fail(400,'טענות או מקורות אינם תקינים.');
    payload.arguments=p.arguments.map(a=>({label:text(a,'label',200,true),text:text(a,'text',8000,true)}));
    payload.references=p.references.map(a=>{const u=text(a,'url',2000);let valid=!u;try{if(u)valid=['https:','http:'].includes(new URL(u).protocol)}catch{}if(!valid)fail(400,'קישור מקור לא תקין.');return {title:text(a,'title',300,true),url:u,kind:text(a,'kind',150)}});
@@ -190,17 +190,30 @@ export async function studyApi(path,{db,user,d,url,env,h}) {
   if(!result.meta.changes)fail(409,'הראיה השתנתה. רעננו לפני הסרה.');
   return json({ok:true});
  }
- if(path==='study/editorial-delete'){
+ if(path==='study/editorial-delete'||path==='study/node-clear'){
   requireUser(user,true,true);
-  const n=await readNode(db,d.id,'branch',fail,admin);
-  const row=await first(db,'SELECT * FROM editorials WHERE branch_id=?',n.id);
-  if(!row)fail(404,'אין תקציר ערוך להסרה.');
-  if(row.updated_at!==d.expectedUpdatedAt)fail(409,'התקציר השתנה. רעננו לפני הסרה.');
-  const guard=id(),at=stamp(row.updated_at),snapshot=JSON.stringify({summary:row.summary,agreements:JSON.parse(row.agreements),questions:JSON.parse(row.questions),status:row.status});
-  await db.batch([
-   db.prepare("INSERT INTO study_events(node_id,topic_id,entity_type,entity_id,actor_id,action,before_json,created_at) SELECT ?,?,'editorial',?,?,'delete',?,? WHERE EXISTS(SELECT 1 FROM editorials WHERE branch_id=? AND updated_at=?)").bind(n.id,n.topic_id,n.id,user.id,snapshot,at,n.id,row.updated_at),
-   db.prepare('DELETE FROM editorials WHERE branch_id=? AND updated_at=?').bind(n.id,row.updated_at)
-  ]);
+  const n=await readNode(db,d.id,null,fail,admin);
+  const row=n.kind==='branch'?await first(db,'SELECT * FROM editorials WHERE branch_id=?',n.id):null;
+  const editorialOnly=path==='study/editorial-delete';
+  if(editorialOnly&&n.kind!=='branch')fail(400,'הפריט אינו ענף.');
+  if(editorialOnly&&((row&&d.expectedUpdatedAt!==row.updated_at)||(d.expectedNodeAt!==undefined&&d.expectedNodeAt!==n.updated_at)||(!row&&d.expectedNodeAt!==n.updated_at)))fail(409,'התקציר השתנה. רעננו לפני הסרה.');
+  if(!editorialOnly&&d.expectedUpdatedAt!==n.updated_at)fail(409,'הפריט השתנה. רעננו לפני הסרה.');
+  if(!editorialOnly&&d.expectedEditorialAt!==undefined&&(row?.updated_at||null)!==d.expectedEditorialAt)fail(409,'התקציר השתנה. רעננו.');
+  const p=JSON.parse(n.payload),at=stamp(n.updated_at);
+  // Both the original opening and the editorial override can be displayed;
+  // clear both atomically, preserving the title, structure and contributions.
+  if(n.kind==='branch'){
+   p.summary='';p.agreements=[];p.questions=[];p.status='open';
+   if(!editorialOnly)Object.assign(p,{subtitle:'',editorNote:'',arguments:[],references:[],related:[]});
+  }else p.intro='';
+  const ops=[db.prepare('UPDATE study_nodes SET payload=?,updated_at=?,edited_by=? WHERE id=? AND updated_at=?').bind(JSON.stringify(p),at,user.id,n.id,n.updated_at),
+   db.prepare("INSERT INTO study_events(node_id,topic_id,entity_type,entity_id,actor_id,action,before_json,after_json,created_at) VALUES(?,?,'node',?,?,'redact',?,?,?)").bind(n.id,n.topic_id,n.id,user.id,JSON.stringify({payload:JSON.parse(n.payload)}),JSON.stringify({payload:p}),at)];
+  if(row){
+   ops.push(db.prepare("INSERT INTO study_events(node_id,topic_id,entity_type,entity_id,actor_id,action,before_json,created_at) VALUES(?,?,'editorial',?,?,'delete',?,?)").bind(n.id,n.topic_id,n.id,user.id,JSON.stringify({summary:row.summary,agreements:JSON.parse(row.agreements),questions:JSON.parse(row.questions),status:row.status}),at));
+   ops.push(db.prepare('DELETE FROM editorials WHERE branch_id=? AND updated_at=?').bind(n.id,row.updated_at));
+  }
+  const guard=id(),revisionGuard=db.prepare("INSERT INTO study_order_guards(id,valid) SELECT ?,CASE WHEN EXISTS(SELECT 1 FROM study_nodes WHERE id=? AND updated_at=?) AND COALESCE((SELECT updated_at FROM editorials WHERE branch_id=?),'')=? THEN 1 ELSE 0 END").bind(guard,n.id,n.updated_at,n.id,row?.updated_at||'');
+  try{await db.batch([revisionGuard,...ops,db.prepare('DELETE FROM study_order_guards WHERE id=?').bind(guard)])}catch(e){if(/CHECK constraint/i.test(e.message))fail(409,'התוכן השתנה. רעננו לפני הסרה.');throw e}
   return json({ok:true});
  }
  if(path==='study/resource'){

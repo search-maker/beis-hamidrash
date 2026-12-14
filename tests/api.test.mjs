@@ -332,7 +332,7 @@ test('Study platform: structure, history, comparison, summaries and watches pres
   c=(await visitor.call('branch?id='+bid)).data.comments[0];assert.equal(c.userId,buid);
   assert.equal((await visitor.call('study/history?type=comment&id='+c.id)).data.versions.length,0);
   const h=(await owner.call('study/history?type=comment&id='+c.id+'&private=1')).data.versions;
-  assert.equal(h[0].actor,'study-owner');assert.equal(h[0].before.text,'תשובה מתוקנת');
+  assert(h.some(v=>v.actor==='study-owner'&&v.before?.text==='תשובה מתוקנת'&&v.after?.text==='עריכת המנהל'));
   const pBody={type:'position',id:ap.id,side:ap.side,thesis:'עריכה על ידי עורך',evidence:ap.evidence,rebuttal:ap.rebuttal,sources:ap.sources,status:ap.status,expectedUpdatedAt:ap.updatedAt};
   assert.equal((await b.call('study/edit','PUT',pBody)).status,403);
   assert.equal((await owner.call('study/edit','PUT',pBody)).status,200);
@@ -340,6 +340,7 @@ test('Study platform: structure, history, comparison, summaries and watches pres
   assert.equal((await owner.call('study/history?type=position&id='+p.id+'&private=1')).data.versions[0].actor,'study-owner');
  });
  await t.test('Watch levels, private inbox, opt-out and reading cursor',async()=>{
+  assert.equal((await b.call('comment','POST',{branchId:bid,targetId:ap.id,text:'מענה חדש לצורך בדיקת התראות'})).status,200);
   const inbox=await a.call('study/inbox');assert(inbox.data.unread>=1);
   assert.equal((await visitor.call('study/inbox')).status,401);
   assert.equal((await a.call('study/read','POST',{through:inbox.data.events[0].id})).status,200);
@@ -1003,4 +1004,42 @@ test('Author deletion has a thirty-minute exception; moderator deletion and edit
  assert.equal((await remove(owner,p)).status,200);
  assert(!(await feed()).some(e=>e.entityId===p.id));
  assert.equal((await guest.call('study/history?type=position&id='+p.id)).status,404);
+});
+
+test('Moderator summary removal clears the opening and editorial text together, including outside the branch',async t=>{
+ const {mf}=await instance();t.after(()=>mf.dispose());
+ const owner=client(mf,'192.0.2.244'),guest=client(mf,'192.0.2.245');
+ assert.equal((await owner.call('register','POST',registration('clear-summary-admin',{adminCode:setupCode}))).status,200);
+ const n=(await guest.call('study/tree')).data.nodes.find(x=>x.id===bid);
+ assert.equal((await owner.call('study/structure','PUT',{id:n.id,kind:n.kind,parentId:n.parentId,rank:n.rank,archived:false,expectedUpdatedAt:n.updatedAt,payload:{...n.payload,summary:'פתיחה שאין להציג'}})).status,200);
+ assert.equal((await owner.call('admin/editorial','PUT',{branchId:bid,summary:'תקציר שאין להציג',agreements:[],questions:[],status:'open'})).status,200);
+ const b=(await guest.call('branch?id='+bid)).data;
+ assert.equal((await owner.call('study/editorial-delete','POST',{id:bid,expectedUpdatedAt:b.editorial.updatedAt})).status,200);
+ const updated=(await guest.call('study/tree')).data.nodes.find(x=>x.id===bid);
+ assert.equal(updated.payload.title,n.payload.title);assert.equal(updated.payload.summary,'');
+ assert.equal((await guest.call('branch?id='+bid)).data.editorial,null);
+ const feed=await guest.call('community/latest');assert(!JSON.stringify(feed.data).includes('שאין להציג'));
+});
+test('One-time cleanup is limited to the identified study, preserves titles and other participants',async t=>{
+ const {mf,db}=await instance();t.after(()=>mf.dispose());
+ const owner=client(mf,'192.0.2.246'),writer=client(mf,'192.0.2.247'),other=client(mf,'192.0.2.248');
+ const o=await owner.call('register','POST',registration('cleanup-admin',{adminCode:setupCode}));
+ const a=await writer.call('register','POST',registration('cleanup-writer',{name:'שלום אברהם'}));
+ const b=await other.call('register','POST',registration('cleanup-other'));
+ assert.equal(o.status,200);assert.equal(a.status,200);assert.equal(b.status,200);
+ for(const u of [a,b])assert.equal((await owner.call('admin/user','POST',{id:u.data.me.id,status:'approved'})).status,200);
+ const tid='d0643a34-aabc-4a1f-9d00-9f1de051e059',cid='cleanup-chapter',nid='cleanup-branch',at=new Date().toISOString(),uid=a.data.me.id;
+ const insert=(id,kind,parent,p)=>db.prepare('INSERT INTO study_nodes(id,kind,parent_id,topic_id,rank,payload,updated_at,edited_by,created_by) VALUES(?,?,?,?,0,?,?,?,?)').bind(id,kind,parent,tid,JSON.stringify(p),at,uid,uid).run();
+ await insert(tid,'topic',null,{title:'שיעורי תורה',intro:'פתיחה לא מורשית'});
+ await insert(cid,'chapter',tid,{title:'פרק לשימור',intro:'פתיחה לא מורשית'});
+ await insert(nid,'branch',cid,{title:'ענף לשימור',shortTitle:'ענף לשימור',summary:'תקציר לא מורשה',status:'open',sides:{pro:'צד א׳',con:'צד ב׳',other:'צד נוסף'},agreements:[],questions:[],arguments:[],references:[],related:[]});
+ assert.equal((await writer.call('position','PUT',position({branchId:nid,side:'pro',thesis:'דברים לא מורשים'}))).status,200);
+ assert.equal((await other.call('position','PUT',position({branchId:nid,side:'pro',thesis:'דברי כותב אחר'}))).status,200);
+ assert.equal((await writer.call('position','PUT',position({thesis:'תוכן בסוגיה אחרת'}))).status,200);
+ const source=readFileSync('migrations/0016_requested_study_cleanup.sql','utf8').replace(/^--.*$/gm,'');
+ for(const sql of source.trim().split(/;\s*(?=CREATE|PRAGMA|ALTER|UPDATE|DROP|INSERT|DELETE|$)/).map(x=>x.trim()).filter(Boolean))await db.prepare(sql).run();
+ const n=await db.prepare('SELECT payload FROM study_nodes WHERE id=?').bind(nid).first();assert.equal(JSON.parse(n.payload).title,'ענף לשימור');assert.equal(JSON.parse(n.payload).summary,'');
+ const results=await other.call('branch?id='+nid);assert.equal(results.status,200);assert.equal(results.data.positions.length,1);assert.equal(results.data.positions[0].thesis,'דברי כותב אחר');
+ assert.equal((await other.call('branch?id='+bid)).data.positions.find(p=>p.userId===uid).thesis,'תוכן בסוגיה אחרת');
+ assert(!JSON.stringify((await other.call('community/latest')).data).includes('דברים לא מורשים'));
 });
