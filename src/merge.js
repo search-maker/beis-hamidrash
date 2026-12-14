@@ -5,6 +5,9 @@ const first=(db,s,...a)=>db.prepare(s).bind(...a).first();
 const all=(db,s,...a)=>db.prepare(s).bind(...a).all().then(r=>r.results);
 const active=n=>n+".archived=0 AND NOT EXISTS(SELECT 1 FROM study_nodes a WHERE a.id IN ("+n+".parent_id,"+n+".topic_id) AND a.archived=1)";
 const sides=n=>{const p=JSON.parse(n.payload);return ['pro','con','other'].map(k=>p.sides?.[k]||({pro:'צד א׳',con:'צד ב׳',other:'צד נוסף'})[k])};
+const effectiveMode=(n,topicMode)=>{const mode=JSON.parse(n.payload).discussionMode;return ['open','debate'].includes(mode)?mode:topicMode};
+const modeSql=alias=>"CASE WHEN json_extract("+alias+".payload,'$.discussionMode') IN ('open','debate') THEN json_extract("+alias+".payload,'$.discussionMode') ELSE COALESCE((SELECT json_extract(payload,'$.discussionMode') FROM study_nodes WHERE id="+alias+".topic_id),'debate') END";
+const sameMode=modeSql('s')+'='+modeSql('t');
 const sameSides="COALESCE(json_extract(s.payload,'$.sides.pro'),'צד א׳')=COALESCE(json_extract(t.payload,'$.sides.pro'),'צד א׳') AND COALESCE(json_extract(s.payload,'$.sides.con'),'צד ב׳')=COALESCE(json_extract(t.payload,'$.sides.con'),'צד ב׳') AND COALESCE(json_extract(s.payload,'$.sides.other'),'צד נוסף')=COALESCE(json_extract(t.payload,'$.sides.other'),'צד נוסף')";
 const positionConflicts="SELECT a.user_id FROM positions a JOIN positions b ON b.user_id=a.user_id WHERE a.branch_id=? AND b.branch_id=?";
 const commentConflicts="SELECT a.user_id FROM comments a JOIN comments b ON b.user_id=a.user_id WHERE a.branch_id=? AND b.branch_id=? AND a.target_id IS NULL AND a.reply_to IS NULL AND b.target_id IS NULL AND b.reply_to IS NULL";
@@ -24,7 +27,8 @@ export async function mergeApi(path,{db,user,d,url,h,readNode}){
   all(db,'SELECT DISTINCT u.display_name FROM users u JOIN ('+positionConflicts+') x ON x.user_id=u.id ORDER BY u.display_name LIMIT 51',a.id,b.id),
   all(db,'SELECT DISTINCT u.display_name FROM users u JOIN ('+commentConflicts+') x ON x.user_id=u.id ORDER BY u.display_name LIMIT 51',a.id,b.id)
  ]);
- const conflicts=[...new Set([...duplicates,...notes].map(x=>x.display_name))],sideConflict=stats.positions>0&&JSON.stringify(sides(a))!==JSON.stringify(sides(b));
+ const topicMode=JSON.parse((await first(db,'SELECT payload FROM study_nodes WHERE id=?',a.topic_id)).payload).discussionMode||'debate';
+ const conflicts=[...new Set([...duplicates,...notes].map(x=>x.display_name))],sideConflict=stats.positions>0&&(JSON.stringify(sides(a))!==JSON.stringify(sides(b))||effectiveMode(a,topicMode)!==effectiveMode(b,topicMode));
  const tooManyOrigins=stats.origins+(await first(db,'SELECT COUNT(*) AS c FROM study_branch_merges WHERE target_id=?',b.id)).c>=100;
  if(preview)return json({source:{id:a.id,title:JSON.parse(a.payload).title,updatedAt:a.updated_at},target:{id:b.id,title:JSON.parse(b.payload).title,updatedAt:b.updated_at},stats,conflicts,sideConflict,tooManyOrigins,canMerge:!conflicts.length&&!sideConflict&&!tooManyOrigins});
  if(d.confirm!==true)fail(400,'נדרש אישור מיזוג מפורש.');
@@ -37,7 +41,7 @@ export async function mergeApi(path,{db,user,d,url,h,readNode}){
  const replaceRefs=(column)=>"(SELECT COALESCE(json_group_array(v),'[]') FROM (SELECT DISTINCT CASE WHEN j.value=? THEN ? ELSE j.value END AS v FROM json_each("+column+") j))";
  try{
   await db.batch([
-   prep("INSERT INTO study_order_guards(id,valid) SELECT ?,CASE WHEN EXISTS(SELECT 1 FROM study_nodes s JOIN study_nodes t ON t.topic_id=s.topic_id WHERE s.id=? AND t.id=? AND s.updated_at=? AND t.updated_at=? AND s.kind='branch' AND t.kind='branch' AND "+active('s')+" AND "+active('t')+" AND (NOT EXISTS(SELECT 1 FROM positions WHERE branch_id=s.id) OR ("+sameSides+"))) AND NOT EXISTS("+positionConflicts+") AND NOT EXISTS("+commentConflicts+") AND (SELECT COUNT(*) FROM study_branch_merges WHERE target_id IN (?,?))<100 THEN 1 ELSE 0 END",guard,a.id,b.id,a.updated_at,b.updated_at,a.id,b.id,a.id,b.id,a.id,b.id),
+   prep("INSERT INTO study_order_guards(id,valid) SELECT ?,CASE WHEN EXISTS(SELECT 1 FROM study_nodes s JOIN study_nodes t ON t.topic_id=s.topic_id WHERE s.id=? AND t.id=? AND s.updated_at=? AND t.updated_at=? AND s.kind='branch' AND t.kind='branch' AND "+active('s')+" AND "+active('t')+" AND (NOT EXISTS(SELECT 1 FROM positions WHERE branch_id=s.id) OR ("+sameSides+" AND "+sameMode+"))) AND NOT EXISTS("+positionConflicts+") AND NOT EXISTS("+commentConflicts+") AND (SELECT COUNT(*) FROM study_branch_merges WHERE target_id IN (?,?))<100 THEN 1 ELSE 0 END",guard,a.id,b.id,a.updated_at,b.updated_at,a.id,b.id,a.id,b.id,a.id,b.id),
    // Move live and hidden contributions, maintaining IDs and reply relationships.
    prep("UPDATE positions SET branch_id=? WHERE branch_id=?",b.id,a.id),
    prep("UPDATE comments SET branch_id=? WHERE branch_id=?",b.id,a.id),
