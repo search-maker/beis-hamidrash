@@ -16,7 +16,7 @@ export async function createFixture(options={}) {
    if(path==='/api/v3/texts/Bava_Metzia.72b')return Response.json({versions:[{language:'he',license:'All rights reserved',versionTitle:'Restricted',text:['Restricted text']}]});
    return Response.json({versions:[]});
   },ASSETS:async req=>{
-   const path=new URL(req.url).pathname, files={'/':['index.html','text/html; charset=utf-8'],'/app.js':['app.js','text/javascript; charset=utf-8'],'/torah-refs.js':['torah-refs.js','text/javascript; charset=utf-8'],'/favicon.svg':['favicon.svg','image/svg+xml']};
+   const path=new URL(req.url).pathname, files={'/feedback.html':['feedback.html','text/html; charset=utf-8'],'/feedback.js':['feedback.js','text/javascript; charset=utf-8'],'/feedback.css':['feedback.css','text/css; charset=utf-8'],'/':['index.html','text/html; charset=utf-8'],'/app.js':['app.js','text/javascript; charset=utf-8'],'/torah-refs.js':['torah-refs.js','text/javascript; charset=utf-8'],'/favicon.svg':['favicon.svg','image/svg+xml']};
    if(!Object.hasOwn(files,path)) return new Response('Not found',{status:404});
    const [file,type]=files[path];return new Response(readFileSync('public/'+file),{headers:{'Content-Type':type}});
   }},
