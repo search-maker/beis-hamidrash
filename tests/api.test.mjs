@@ -844,11 +844,19 @@ test('Authors can delete their own contributions, moderators can delete any, and
  const remove=(who,type,p,revision=p.updatedAt)=>who.call('study/delete','POST',{type,id:p.id,expectedUpdatedAt:revision});
  assert.equal((await member.call('position','PUT',position({thesis:'קטע להסרה ועוד דברים'}))).status,200);
  let p=(await branch()).positions.find(x=>x.userId===m.data.me.id);
+ const created=(await visitor.call('community/latest')).data.events.find(e=>e.entityId===p.id&&e.action==='create');
+ assert.equal(created.after.thesis,'קטע להסרה ועוד דברים');
+ assert.equal(created.before,null);assert.equal(created.authorId,m.data.me.id);assert(created.topicTitle);
+
  assert.equal((await visitor.call('study/delete','POST',{type:'position',id:p.id,expectedUpdatedAt:p.updatedAt})).status,401);
  assert.equal((await member.call('study/edit','PUT',{...position(),type:'position',id:p.id,expectedUpdatedAt:p.updatedAt,redact:true})).status,403);
  assert.equal((await owner.call('study/edit','PUT',{...position({thesis:'ועוד דברים'}),type:'position',id:p.id,expectedUpdatedAt:p.updatedAt,redact:true})).status,200);
  const h=await visitor.call('study/history?type=position&id='+p.id);assert.equal(h.status,200);assert(!JSON.stringify(h.data).includes('קטע להסרה'));
  const old=await visitor.call('history?id='+p.id);assert(!JSON.stringify(old.data).includes('קטע להסרה'));
+ const feed=(await visitor.call('community/latest')).data;
+ assert(!JSON.stringify(feed).includes('קטע להסרה'));
+ assert(feed.events.some(e=>e.entityId===p.id&&e.action==='redact'&&!e.before&&!e.after));
+
  const adminHistory=await owner.call('study/history?type=position&id='+p.id);assert(JSON.stringify(adminHistory.data).includes('קטע להסרה'));
  p=(await branch()).positions.find(x=>x.id===p.id);
  assert.equal((await owner.call('comment','POST',{branchId:bid,targetId:p.id,text:'דברי מנהל שנשארים'})).status,200);
@@ -860,6 +868,12 @@ test('Authors can delete their own contributions, moderators can delete any, and
  let data=await branch();assert(!data.positions.some(x=>x.id===p.id));assert(data.comments.some(x=>x.id===comment.id&&x.targetId===null));assert.equal(data.comments.length,2);
  assert.equal((await visitor.call('study/history?type=position&id='+p.id)).status,404);
  assert.equal((await member.call('position','PUT',position({thesis:'נוסח חדש אחרי מחיקה'}))).status,200);
+ assert(!(await visitor.call('community/latest')).data.events.some(e=>e.entityId===p.id));
+ let newPosition=(await branch()).positions.find(x=>x.userId===m.data.me.id);
+ assert.equal((await member.call('position','PUT',position({thesis:'נוסח מתוקן',expectedUpdatedAt:newPosition.updatedAt}))).status,200);
+ const edited=(await visitor.call('community/latest')).data.events.find(e=>e.entityId===newPosition.id&&e.action==='edit');
+ assert.equal(edited.before.thesis,'נוסח חדש אחרי מחיקה');assert.equal(edited.after.thesis,'נוסח מתוקן');
+
  assert.equal((await remove(owner,'comment',data.comments.find(x=>x.id===comment.id))).status,200);
  data=await branch();assert.equal(data.comments.length,1);assert.equal(data.comments[0].replyTo,null);
  const tid=catalog.branches[bid].topicId;

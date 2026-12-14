@@ -67,6 +67,15 @@ try{
  await expect(owner.locator('#torahReader')).toBeHidden();
 
  await owner.locator('.post.mine [data-history]').click();await expect(owner.locator('#modalBody')).toContainText('עמדת בדיקה מתוך ממשק האתר');await owner.locator('#close').click();
+ await owner.goto(base);await owner.locator('#latestAll').click();
+ const editedLatest=owner.locator('#latestRows .latest-entry[data-event-action="edit"]').filter({hasText:'עמדה מעודכנת מתוך ממשק האתר'});
+ await expect(editedLatest).toHaveCount(1);
+ await expect(editedLatest.locator('ins')).toContainText('עמדה מעודכנת מתוך ממשק האתר');
+ await expect(editedLatest.locator('del')).toContainText('עמדת בדיקה מתוך ממשק האתר');
+ await expect(owner.locator('#latestRows .latest-entry[data-event-action="create"]').filter({hasText:'עמדת בדיקה מתוך ממשק האתר'})).toBeVisible();
+ await editedLatest.locator('[data-event-nav]').click();
+ await expect(owner.locator('.post.mine.focused-content')).toContainText('עמדה מעודכנת מתוך ממשק האתר');
+
  await member.goto(base+'/#'+tid+'/'+bid);await member.locator('#account').click();await member.locator('#regAlt').click();
  await member.locator('[name=name]').fill('משתתף הבדיקה');await member.locator('[name=email]').fill('ui-member@example.test');
  await member.locator('[name=handle]').fill(memberHandle);await expect(member.locator('[name=password]')).toHaveAttribute('minlength','8');await member.locator('[name=password]').fill(pass);await member.locator('[name=accept]').check();

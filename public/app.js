@@ -533,7 +533,7 @@ async function latestStudy(before=null,unread=false){
   if(Number.isSafeInteger(before)&&before>0)params.set('before',String(before));
   if(unread===true)params.set('unread','1');
   const r=await api('community/latest'+(params.size?'?'+params.toString():''));
-  modal('מה נתחדש בבית המדרש',`<div class="study-buttons">${me?studyButton('latestMode',unread?'כל השינויים':'מאז העיון האחרון'):''}${me&&r.cursor>0?studyButton('markLatest','סימון עד כאן כנקראו'):''}</div><p class="muted">פרסומים ועריכות בכל הסוגיות${unread?' שטרם סימנתם כנקראו':''}. למעקב לפי העדפותיכם ראו התראות.</p><div id="latestRows">${r.events.map(studyEventRow).join('')||'<p>אין שינויים בתחום זה.</p>'}</div>${r.more?studyButton('latestPrevious','שינויים קודמים'):''}`);wireStudyEvents(r.events,$('#latestRows'));
+  modal('מה נתחדש בבית המדרש',`<div class="study-buttons">${me?studyButton('latestMode',unread?'כל השינויים':'מאז העיון האחרון'):''}${me&&r.cursor>0?studyButton('markLatest','סימון עד כאן כנקראו'):''}</div><p class="muted">פרסומים ועריכות בכל הסוגיות${unread?' שטרם סימנתם כנקראו':''}. למעקב לפי העדפותיכם ראו התראות.</p><div id="latestRows">${r.events.map(latestEventMarkup).join('')||'<p>אין שינויים בתחום זה.</p>'}</div>${r.more?studyButton('latestPrevious','שינויים קודמים'):''}`);wireStudyEvents(r.events,$('#latestRows'));
   if($('#latestPrevious'))$('#latestPrevious').onclick=()=>latestStudy(r.events.at(-1).id,unread);
   if($('#latestMode'))$('#latestMode').onclick=()=>latestStudy(null,!unread);
   if($('#markLatest'))$('#markLatest').onclick=async()=>{try{await api('community/seen','PUT',{through:r.cursor});toast('סומן כנקרא.');latestStudy(null,true)}catch(e){toast(e.message)}};
@@ -848,14 +848,28 @@ function studyEventLabel(e){
 function studyEventRow(e){
  return `<div class="study-event ${e.unread?'study-unread':''}"><div><strong>${esc(e.title)}</strong><small>${esc(studyEventLabel(e))} · ${esc(e.actor)} · ${esc(fmt(e.date))}</small></div><div class="study-buttons"><button class="mini-btn" data-event-nav="${esc(e.id)}">לפתיחה</button><button class="mini-btn" data-event-hist="${esc(e.id)}">גרסאות</button></div></div>`;
 }
+function latestEventMarkup(e){
+ const topicLine=e.topicTitle&&e.topicTitle!==e.title?`<div class="muted latest-topic">${esc(e.topicTitle)}</div>`:'';
+ let content;
+ if(e.action==='redact')content='<p class="muted">קטעים הוסרו בידי הגבאי. לעיון בנוסח הנוכחי לחצו על פתיחת הדברים.</p>';
+ else if(e.before&&e.after)content=historyDiff(e.before,e.after);
+ else if(e.after){
+  const fields=[...historyFields(e.after).values()].filter(f=>f.value.trim()&&!['הוסר','סדר','מצב','צד'].includes(f.label));
+  content=fields.map(f=>`<div class="latest-field"><h4>${esc(f.label)}</h4><p class="study-text">${citeText(f.value)}</p></div>`).join('')||'<p class="muted">לפתיחת הפריט לחצו על הכפתור שלעיל.</p>';
+ }else content='<p class="muted">אין נוסח שמור להצגה בעדכון זה. אפשר לפתוח את הפריט.</p>';
+ return `<article class="latest-entry" data-event-action="${esc(e.action)}">${topicLine}${studyEventRow(e)}<div class="latest-content">${content}</div></article>`;
+}
 function wireStudyEvents(events,root){
  root.querySelectorAll('[data-event-nav]').forEach(b=>b.onclick=async()=>{
   const e=events.find(x=>String(x.id)===b.dataset.eventNav);if(!e)return;
   const t=data.topics.find(t=>t.id===e.topicId);
   if(!t){toast('הפריט אינו גלוי כעת.');return}
   const bid=e.kind==='branch'?e.nodeId:e.kind==='chapter'?e.nodeId:null;
-  close();if(!await select(t.id,bid||null))return;
-  if(e.type==='summary')studySummaries();if(e.type==='resource'&&studyResources.some(r=>r.id===e.entityId&&r.kind==='evidence'))openProof(e.entityId);
+  const focus=['position','comment'].includes(e.type)?{type:e.type,id:e.entityId,user_id:e.authorId||null}:null;
+  close();if(!await select(t.id,bid||null,true,focus))return;
+  if(e.type==='summary')studySummaries(0,e.entityId);
+  if(e.type==='resource'&&studyResources.some(r=>r.id===e.entityId&&r.kind==='evidence'))openProof(e.entityId);
+  if(e.type==='proof'&&e.resourceId)openProof(e.resourceId,0,e.entityId);
  });
  root.querySelectorAll('[data-event-hist]').forEach(b=>b.onclick=()=>{
   const e=events.find(x=>String(x.id)===b.dataset.eventHist);if(e)studyHistory(e.type,e.entityId);
