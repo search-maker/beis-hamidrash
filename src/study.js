@@ -6,7 +6,7 @@ import { communityRoutes, communityApi, proofVisible, proofView, commentVisible 
 
 export const studyRoutes = {
  ...communityRoutes,...mergeRoutes,
- 'study/tree':'GET','study/directory':'GET','study/structure':'PUT','study/resource':'PUT','study/compare':'GET','study/summaries':'GET',
+ 'study/tree':'GET','study/directory':'GET','study/structure':'PUT','study/branch-delete':'POST','study/branch-delete-check':'GET','study/audit':'GET','study/metrics':'GET','study/resource':'PUT','study/compare':'GET','study/summaries':'GET',
  'study/summary':'PUT','study/delete':'POST','study/edit':'PUT','study/history':'GET','study/restore-version':'PUT','study/activity':'GET',
  'study/watches':'GET','study/watch':'PUT','study/inbox':'GET','study/read':'POST','study/progress':'GET','study/visit':'POST','study/report':'POST','study/reports':'GET','study/report-review':'PUT'
 };
@@ -35,6 +35,7 @@ const posView=p=>({id:p.id,userId:p.user_id,name:p.display_name,branchId:p.branc
 const commentView=c=>({id:c.id,userId:c.user_id,name:c.display_name,branchId:c.branch_id,text:c.text,targetId:c.target_id,replyTo:c.reply_to,quotation:c.quotation||'',createdAt:c.created_at,updatedAt:c.updated_at});
 const stamp=(old)=>new Date(Math.max(Date.now(),Date.parse(old||'1970-01-01')+1)).toISOString();
 const maxEvent=async db=>(await first(db,'SELECT COALESCE(MAX(id),0) AS id FROM study_events')).id;
+const branchDeleteGuard="NOT EXISTS(SELECT 1 FROM study_events e WHERE e.node_id=study_nodes.id AND e.entity_type IN ('position','comment','proof','editorial') AND COALESCE(e.author_id,e.actor_id,'')<>study_nodes.created_by) AND NOT EXISTS(SELECT 1 FROM positions p WHERE p.branch_id=study_nodes.id AND p.user_id<>study_nodes.created_by) AND NOT EXISTS(SELECT 1 FROM comments c WHERE c.branch_id=study_nodes.id AND c.user_id<>study_nodes.created_by) AND NOT EXISTS(SELECT 1 FROM study_proof_posts p WHERE p.branch_id=study_nodes.id AND p.user_id<>study_nodes.created_by) AND NOT EXISTS(SELECT 1 FROM study_resources r JOIN json_each(r.payload,'$.branches') j ON j.value=study_nodes.id WHERE COALESCE(r.created_by,'')<>study_nodes.created_by AND r.archived=0) AND NOT EXISTS(SELECT 1 FROM study_summaries s JOIN json_each(s.refs) j ON j.value=study_nodes.id WHERE s.user_id<>study_nodes.created_by AND s.hidden=0) AND NOT EXISTS(SELECT 1 FROM study_nodes other JOIN json_each(other.payload,'$.related') j ON j.value=study_nodes.id WHERE other.id<>study_nodes.id AND other.archived=0 AND COALESCE(other.created_by,'')<>study_nodes.created_by) AND NOT EXISTS(SELECT 1 FROM study_branch_merges m WHERE m.source_id=study_nodes.id OR m.target_id=study_nodes.id)";
 const entityTables={position:'positions',comment:'comments',summary:'study_summaries'};
 const safeNumber=(x,def,min,max)=>{const a=Number(x);return Number.isInteger(a)&&a>=min&&a<=max?a:def};
 
@@ -76,6 +77,29 @@ export async function studyApi(path,{db,user,d,url,env,h}) {
   const slice=rows=>paged?rows.slice(0,page):rows;
   const hasDemo=!!demoNode&&!demoNode.archived&&!JSON.parse(demoNode.payload).hideDemo;
   return json({revision:version.revision,more:paged&&[nodes,resources,merges].some(x=>x.length>page),merges:slice(merges),nodes:slice(nodes).map(n=>({...nodeView(n),...(n.kind==='branch'&&hasDemo&&!n.archived&&legacyDemo[n.topic_id]?.[n.id]?{demo:legacyDemo[n.topic_id][n.id]}:{})})),resources:slice(resources).map(r=>({id:r.id,topicId:r.topic_id,kind:r.kind,payload:JSON.parse(r.payload),rank:r.rank,archived:!!r.archived,updatedAt:r.updated_at,creatorId:r.created_by||null,creator:r.creator||null}))});
+ }
+ if(path==='study/branch-delete-check'||path==='study/branch-delete'){
+  requireUser(user,false,true);
+  const deleting=path==='study/branch-delete';
+  const n=await readNode(db,deleting?d.id:q('id'),'branch',fail);
+  if(!n.created_by||n.created_by!==user.id){if(deleting)fail(403,'רק מחבר הענף רשאי למחוק ענף זה.');return json({allowed:false});}
+  const eligible=await first(db,'SELECT id FROM study_nodes WHERE id=? AND '+branchDeleteGuard,n.id);
+  if(!deleting)return json({allowed:!!eligible,revision:n.updated_at});
+  if(!eligible)fail(409,'כבר נכתבו בענף דברי משתתפים אחרים או נוצרו אליו הפניות. יש לפנות לגבאי.');
+  const r=await db.prepare('UPDATE study_nodes SET archived=1,updated_at=?,edited_by=? WHERE id=? AND created_by=? AND archived=0 AND updated_at=? AND '+branchDeleteGuard).bind(stamp(n.updated_at),user.id,n.id,user.id,d.expectedUpdatedAt||'').run();
+  if(!r.meta.changes)fail(409,'הענף השתנה או שנוספו בו דברים. רעננו.');
+  return json({ok:true});
+ }
+ if(path==='study/audit'){
+  requireUser(user,true,true);
+  const before=safeNumber(q('before')??Number.MAX_SAFE_INTEGER,Number.MAX_SAFE_INTEGER,1,Number.MAX_SAFE_INTEGER);
+  const rows=await all(db,"SELECT e.id,e.node_id,e.topic_id,e.entity_type,e.entity_id,e.action,e.created_at,u.display_name AS actor,json_extract(n.payload,'$.title') AS title,COALESCE(e.before_json,CASE WHEN e.action='delete' THEN (SELECT p.after_json FROM study_events p WHERE p.entity_type=e.entity_type AND p.entity_id=e.entity_id AND p.id<e.id AND p.after_json IS NOT NULL ORDER BY p.id DESC LIMIT 1) END) AS before_json,e.after_json FROM study_events e JOIN study_nodes n ON n.id=e.node_id LEFT JOIN users u ON u.id=e.actor_id WHERE e.id<? AND (e.action IN ('delete','hide','restore','redact') OR (u.role='admin' AND e.action='edit')) ORDER BY e.id DESC LIMIT 26",before);
+  return json({events:rows.slice(0,25).map(e=>({...e,before:e.before_json?JSON.parse(e.before_json):null,after:e.after_json?JSON.parse(e.after_json):null,before_json:undefined,after_json:undefined})),more:rows.length>25});
+ }
+ if(path==='study/metrics'){
+  requireUser(user,true,true);
+  const rows=await all(db,"SELECT n.id,json_extract(n.payload,'$.title') AS title,(SELECT COUNT(*) FROM study_nodes b WHERE b.topic_id=n.id AND b.kind='branch' AND b.archived=0) AS branches,(SELECT COUNT(DISTINCT p.user_id) FROM positions p JOIN study_nodes b ON b.id=p.branch_id WHERE b.topic_id=n.id AND b.archived=0 AND p.hidden=0) AS writers,(SELECT MAX(e.created_at) FROM study_events e WHERE e.topic_id=n.id) AS last FROM study_nodes n WHERE n.kind='topic' AND n.archived=0 ORDER BY last DESC LIMIT 500");
+  return json({topics:rows});
  }
  if(path==='study/structure'){
   requireUser(user,false,true);
@@ -352,9 +376,10 @@ export async function studyApi(path,{db,user,d,url,env,h}) {
  }
  if(path==='study/report'){
   requireUser(user,false,true);
-  const type=choice(d.type,['node','resource','position','comment','summary','proof']),eid=text(d,'id',160,true),reason=text(d,'reason',2000,true);
+  const type=choice(d.type,['node','resource','position','comment','summary','proof','site']),eid=text(d,'id',160,true),reason=text(d,'reason',2000,true);
   let nodeId;
-  if(type==='node'){nodeId=(await readNode(db,eid,null,fail)).id}
+  if(type==='site'){if(eid!=='site')fail(400,'פנייה לא תקינה.');const t=await first(db,"SELECT id FROM study_nodes WHERE kind='topic' AND archived=0 ORDER BY rank,id LIMIT 1");if(!t)fail(404,'אין סוגיה פעילה.');nodeId=t.id;}
+  else if(type==='node'){nodeId=(await readNode(db,eid,null,fail)).id}
   else if(type==='resource'){
    const r=await first(db,"SELECT * FROM study_resources WHERE id=? AND archived=0 AND kind='evidence'",eid);if(!r)fail(404,'הפריט אינו גלוי.');nodeId=(await topicMeta(db,r.topic_id,fail)).id;
   }else if(type==='proof'){

@@ -24,6 +24,9 @@ try{
  await owner.goto(base);await expect(owner.locator('.seal .book-emblem')).toBeVisible();await expect(owner.locator('.seal')).not.toContainText('ב״מ');await owner.locator('#latestAll').click();
  await expect(owner.locator('#modalTitle')).toHaveText('מה נתחדש בבית המדרש');
  await expect(owner.locator('#latestRows')).toBeVisible();
+ await expect(owner.locator('#latestFilters [name=topicId]')).toBeVisible();
+ await expect(owner.locator('#latestFilters [name=author]')).toBeVisible();
+ await expect(owner.locator('#main [data-report-id="site"]')).toBeAttached();
  await owner.locator('#close').click();
  await owner.locator('#account').click();
  await owner.locator('[name=name]').fill('עורך הבדיקה');

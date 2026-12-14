@@ -161,11 +161,14 @@ export async function communityApi(path,{db,user,d,url,h,admin,readNode,topicMet
   const before=Number(q('before')||Number.MAX_SAFE_INTEGER);if(!Number.isSafeInteger(before)||before<1)fail(400,'ערך לא תקין.');
   const seen=user?await first(db,'SELECT cursor FROM study_seen WHERE user_id=?',user.id):null;
   const after=user&&q('unread')==='1'?(seen?.cursor||0):0;
+  const tid=q('topicId')||null,author=q('author')||null;
+  if(tid)await topicMeta(db,tid,fail);
+  if(author&&author.length>80)fail(400,'שם הכותב ארוך מדי.');
   // This feed is public even for administrators. Never return versions from
   // before the most recent moderation, redaction or deletion boundary.
   const cutoff="COALESCE((SELECT MAX(x.id) FROM study_events x WHERE x.entity_type=e.entity_type AND x.entity_id=e.entity_id AND x.action IN ('hide','restore','redact','delete')),0)";
   const latestSelect=eventSelect.replace(" FROM study_events e",", e.author_id, (SELECT json_extract(t.payload,'$.title') FROM study_nodes t WHERE t.id=e.topic_id) AS topic_title, CASE WHEN e.entity_type='proof' THEN (SELECT pp.resource_id FROM study_proof_posts pp WHERE pp.id=e.entity_id) END AS resource_id, CASE WHEN e.entity_type='comment' THEN (SELECT c.quotation FROM comments c WHERE c.id=e.entity_id) WHEN e.entity_type='proof' THEN (SELECT pp.quotation FROM study_proof_posts pp WHERE pp.id=e.entity_id) END AS current_quote, CASE WHEN e.action IN ('create','edit') THEN e.before_json END AS latest_before, CASE WHEN e.action IN ('create','edit','restore') THEN e.after_json END AS latest_after FROM study_events e");
-  const rows=await all(db,latestSelect+" WHERE e.id<? AND e.id>? AND "+publicEvent+" AND e.action NOT IN ('hide','delete') AND e.id>="+cutoff+" ORDER BY e.id DESC LIMIT 26",before,after);
+  const rows=await all(db,latestSelect+" WHERE e.id<? AND e.id>? AND "+publicEvent+" AND e.action NOT IN ('hide','delete') AND e.id>="+cutoff+" AND (? IS NULL OR e.topic_id=?) AND (? IS NULL OR instr(COALESCE(actor.display_name,''),?)>0) ORDER BY e.id DESC LIMIT 26",before,after,tid,tid,author,author);
   const snapshot=(raw,row)=>{
    if(!raw)return null;
    const value=JSON.parse(raw);
@@ -177,7 +180,7 @@ export async function communityApi(path,{db,user,d,url,h,admin,readNode,topicMet
    }
    return value;
   };
-  const events=rows.slice(0,25).map(row=>({...eventView(row),topicTitle:row.topic_title||'',authorId:row.author_id||null,resourceId:row.resource_id||null,before:snapshot(row.latest_before,row),after:snapshot(row.latest_after,row)}));
+  const events=rows.slice(0,25).map(row=>({...eventView(row),unread:!!user&&row.id>(seen?.cursor||0),topicTitle:row.topic_title||'',authorId:row.author_id||null,resourceId:row.resource_id||null,before:snapshot(row.latest_before,row),after:snapshot(row.latest_after,row)}));
   return json({events,more:rows.length>25,cursor:rows[0]?.id||seen?.cursor||0});
  }
  if(path==='community/seen'){
