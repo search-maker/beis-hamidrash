@@ -22,12 +22,12 @@ async function verifyEmail(page,email){
 }
 try{
  await owner.goto(base);await expect(owner.locator('.seal .book-emblem')).toBeVisible();await expect(owner.locator('.seal')).not.toContainText('ב״מ');await owner.locator('#latestAll').click();
- await expect(owner.locator('#modalTitle')).toHaveText('מה נתחדש בבית המדרש');
+ await expect(owner.locator('#main h1')).toHaveText('מה נתחדש בבית המדרש');await expect(owner.locator('#modal')).not.toBeVisible();
  await expect(owner.locator('#latestRows')).toBeVisible();
  await expect(owner.locator('#latestFilters [name=topicId]')).toBeVisible();
  await expect(owner.locator('#latestFilters [name=author]')).toBeVisible();
- await expect(owner.locator('#main [data-report-id="site"]')).toBeAttached();
- await owner.locator('#close').click();
+ await expect(owner.locator('#latestBack')).toBeVisible();
+ await owner.locator('#latestBack').click();await expect(owner.locator('#main [data-report-id="site"]')).toBeAttached();
  await owner.locator('#siteIntro').click();await expect(owner.locator('#modalTitle')).toHaveText('כללי בית המדרש');await owner.locator('#close').click();
  await owner.locator('#account').click();
  await owner.locator('[name=name]').fill('עורך הבדיקה');
@@ -40,13 +40,13 @@ try{
  await verifyEmail(owner,'ui-owner@example.test');
  await owner.goto(base);
  await owner.locator('#latestAll').click();
- await expect(owner.locator('#modalTitle')).toHaveText('מה נתחדש בבית המדרש');
+ await expect(owner.locator('#main h1')).toHaveText('מה נתחדש בבית המדרש');await expect(owner.locator('#modal')).not.toBeVisible();
  await expect(owner.locator('#latestRows')).toBeVisible();
  await owner.locator('#latestMode').click();
  await expect(owner.locator('#latestMode')).toHaveText('כל השינויים');
  await owner.locator('#latestMode').click();
  await expect(owner.locator('#latestMode')).toHaveText('מאז העיון האחרון');
- await owner.locator('#close').click();
+ await owner.locator('#latestBack').click();
  await owner.goto(base+'/#'+tid+'/'+bid);await owner.locator('#write').click();
  await owner.locator('[name=thesis]').fill('עמדת בדיקה מתוך ממשק האתר');
  await owner.locator('#posForm [type=submit]').click();
@@ -81,7 +81,7 @@ try{
  await editedLatest.locator('[data-event-nav]').click();
  await expect(owner.locator('.post.mine.focused-content')).toContainText('עמדה מעודכנת מתוך ממשק האתר');
  await expect(owner.locator('#latestShortcut')).toHaveText('חזרה לחידושים');
- await owner.locator('#latestShortcut').click();await expect(owner.locator('#latestRows .latest-entry[data-event-action="edit"]').filter({hasText:'עמדה מעודכנת מתוך ממשק האתר'})).toBeVisible();await owner.locator('#close').click();
+ await owner.locator('#latestShortcut').click();await expect(owner.locator('#latestRows .latest-entry[data-event-action="edit"]').filter({hasText:'עמדה מעודכנת מתוך ממשק האתר'})).toBeVisible();await owner.locator('#latestBack').click();
  await owner.locator('#main .study-tools details summary').click();
  for(const [id,title] of [['questionIndex','מפתח הקושיות והשאלות'],['bookIndex','מפתח ספרים ומחברים'],['studyEvidence','מפתח הראיות והפוסקים'],['studyVerdicts','מצב בירור הראיות'],['studyChanges','יומן השינויים'],['studyPrint','הדפסת הסוגיה כקונטרס']]){
    await owner.locator('#'+id).click();await expect(owner.locator('#modalTitle')).toHaveText(title);await owner.locator('#close').click();
@@ -264,11 +264,11 @@ try{
  await expect(owner.locator('#main')).toContainText('ראיה של המשתתף');
  await owner.locator('#latestShortcut').click();
  await owner.locator('#latestNewest').click();
- await owner.locator('#latestFilters [name=topicId]').selectOption(new URL(owner.url()).hash.slice(1).split('/')[0]);
+ await owner.locator('#latestFilters [name=topicId]').selectOption(communityHash.replace(/^#/,'').split('/')[0]);
  await owner.locator('#latestFilters [type=submit]').click();
  await expect(owner.locator('#latestRows .latest-entry[data-event-action="create"]').filter({hasText:'פתיחת ענף'}).filter({hasText:'בירור ראשון'})).toBeVisible();
  await expect(owner.locator('#latestRows')).not.toContainText('שאלת הסוגיה');
- await owner.locator('#close').click();
+ await owner.locator('#latestBack').click();
  assert.equal(await member.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
 
  // Check private correspondence from a phone and from the desktop, independently of public discussions.
