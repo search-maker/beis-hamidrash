@@ -157,6 +157,24 @@ function positionView(p) {
 async function api(req, env) {
   const url = new URL(req.url), path = url.pathname.slice(5), method = req.method, db = env.DB;
   if (!db) fail(503, 'מסד הנתונים אינו מוגדר.');
+
+  if(path==='source-preview'){
+    if(method!=='GET')fail(405,'שיטת בקשה אינה נתמכת.');
+    const ref=url.searchParams.get('ref')||'';
+    if(ref.length>150||!/^[A-Za-z][A-Za-z ,'-]+\.[1-9]\d{0,2}(?:[ab]|\.[1-9]\d{0,2})?$/.test(ref))fail(400,'מראה מקום אינו תקין.');
+    await rate(db,'source-preview:'+await sha(req.headers.get('CF-Connecting-IP')||'local'),30,60);
+    try{
+      const upstream=await fetch('https://www.sefaria.org/api/v3/texts/'+encodeURIComponent(ref.replace(/ /g,'_'))+'?version=hebrew&return_format=text_only&fill_in_missing_segments=0',{redirect:'error',signal:AbortSignal.timeout(6500),headers:{Accept:'application/json'}});
+      if(!upstream.ok) return json({paragraphs:[]});
+      const data=await upstream.json();
+      const v=data.versions?.find(v=>/^(?:public domain|public-domain|cc0|cc0 1\.0)$/i.test(String(v.license||'').trim())&&v.language==='he');
+      if(!v)return json({paragraphs:[]});
+      const all=(Array.isArray(v.text)?v.text.flat(Infinity):[v.text]).filter(s=>typeof s==='string'&&s.trim());
+      const paragraphs=[];let remaining=12000;
+      for(const s of all){if(remaining<=0||paragraphs.length>=100)break;const t=s.slice(0,remaining);paragraphs.push(t);remaining-=t.length;}
+      return json({title:String(data.heRef||ref).slice(0,200),version:String(v.versionTitle||'').slice(0,200),license:String(v.license),paragraphs,truncated:paragraphs.length<all.length||remaining===0});
+    }catch{return json({paragraphs:[]});}
+  }
   const writes = !['GET','HEAD'].includes(method);
   if (writes && (req.headers.get('Origin') !== url.origin || req.headers.get('Sec-Fetch-Site') === 'cross-site')) fail(403, 'מקור הבקשה אינו מורשה.');
   const routes = {
