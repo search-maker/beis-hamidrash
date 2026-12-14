@@ -71,6 +71,21 @@ try {
    }
    writeFileSync('wrangler.jsonc',JSON.stringify(config,null,2)+'\n');
  }
+ // Bind only if the standard private R2 bucket is accessible, or can be created using existing access.
+ const bucket='beis-hamidrash-otzaria';
+ const check=()=>spawnSync(process.execPath,[cli,'r2','bucket','info',bucket,'--json'],{encoding:'utf8',stdio:['ignore','pipe','pipe']});
+ let r2=check();
+ if(r2.status!==0){
+   // A missing bucket may be created only if R2 is already enabled. Never enable billing.
+   const list=spawnSync(process.execPath,[cli,'r2','bucket','list'],{encoding:'utf8',stdio:['ignore','pipe','pipe']});
+   if(list.status===0&&!list.stdout.includes(bucket)){
+     spawnSync(process.execPath,[cli,'r2','bucket','create',bucket,'--storage-class','Standard'],{encoding:'utf8',stdio:['ignore','pipe','pipe']});
+     r2=check();
+   }
+ }
+ if(r2.status===0){config.r2_buckets=[...(config.r2_buckets||[]).filter(x=>x.binding!=='OTZARIA_BOOKS'),{binding:'OTZARIA_BOOKS',bucket_name:bucket}];console.log('Private R2 book storage binding configured.');}
+ else if((config.r2_buckets||[]).some(x=>x.binding==='OTZARIA_BOOKS'))throw Error('Previously configured book storage is inaccessible; deployment stopped.');
+ else console.log('R2 storage not accessible with current permissions. Site deploys with library inactive; no billing changes.');
  writeFileSync('wrangler.jsonc',JSON.stringify(config,null,2)+'\n');
  const answer=await confirm('לפרוס את האתר בחשבון זה? הקלד yes לאישור: ');
  if(answer.trim()!=='yes') throw Error('הפריסה בוטלה.');

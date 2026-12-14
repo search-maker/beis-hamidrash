@@ -78,7 +78,7 @@ function find(text){
  found.sort((a,b)=>a.start-b.start||b.end-a.end);
  let end=0;return found.filter(x=>{if(x.start<end)return false;end=x.end;return true;});
 }
-const href=ref=>'https://www.sefaria.org/'+encodeURIComponent(ref.replace(/ /g,'_'))+'?lang=he';
+const href=ref=>/^Otzaria\./.test(ref)?'#':'https://www.sefaria.org/'+encodeURIComponent(ref.replace(/ /g,'_'))+'?lang=he';
 function render(text){text=String(text??'');let out='',at=0;for(const x of find(text)){out+=html(text.slice(at,x.start))+'<a class="torah-reference" data-torah-ref="'+html(x.ref)+'" href="'+html(href(x.ref))+'" target="_blank" rel="noopener noreferrer" title="עיון במראה המקום">'+html(x.text)+'</a>';at=x.end;}return out+html(text.slice(at));}
 globalThis.TorahRefs=Object.freeze({find,render,href,number});
 if(typeof document==='undefined')return;
@@ -118,7 +118,7 @@ document.addEventListener('click',async e=>{
  if(!dialog?.showModal)return;
  e.preventDefault();lastFocus=a;
  const current=++generation, title=dialog.querySelector('h2'), body=dialog.querySelector('.torah-reader-text'), credit=dialog.querySelector('.torah-reader-credit'), link=dialog.querySelector('a');
- title.textContent=a.textContent;link.href=a.href;body.textContent='טוען את לשון המקור…';credit.textContent='';dialog.querySelector('.source-correction-slot').replaceChildren();
+ title.textContent=a.textContent;link.href=a.href;link.hidden=a.dataset.torahRef.startsWith('Otzaria.');body.textContent='טוען את לשון המקור…';credit.textContent='';dialog.querySelector('.source-correction-slot').replaceChildren();
  if(!dialog.open)dialog.showModal();
  try{
  const response=await fetch('/api/source-preview?ref='+encodeURIComponent(a.dataset.torahRef),{credentials:'same-origin'});
@@ -128,7 +128,16 @@ document.addEventListener('click',async e=>{
  title.textContent=result.title||a.textContent;body.replaceChildren();
  for(const line of result.paragraphs){const p=document.createElement('p');p.textContent=line;body.append(p);}
  credit.textContent=sourceCredit(result)+(result.truncated?' · מוצג קטע בלבד':'');
- correctionControl(dialog.querySelector('.source-correction-slot'),a.dataset.torahRef,result);
+ const slot=dialog.querySelector('.source-correction-slot');
+ correctionControl(slot,a.dataset.torahRef,result);
+ if(a.dataset.torahRef.startsWith('Otzaria.')){
+  const [prefix,book,page]=a.dataset.torahRef.split('.');
+  const nav=document.createElement('div');nav.className='formactions';
+  for(const [label,n] of [['קטע קודם',Number(page)-1],['קטע הבא',Number(page)+1]]){
+   if(n<1)continue;
+   const next=document.createElement('a');next.className='btn outline';next.href='#';next.dataset.torahRef=prefix+'.'+book+'.'+n;next.textContent=label;nav.append(next);
+  }slot.prepend(nav);
+ }
  }catch{if(current===generation&&dialog.open)body.textContent='אין תצוגה מקומית זמינה למראה מקום זה. ניתן לעיין במקור באמצעות הקישור לספריא.';}
 });
 document.addEventListener('DOMContentLoaded',()=>{

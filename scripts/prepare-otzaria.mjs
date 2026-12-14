@@ -2,6 +2,7 @@
 import {readFileSync,writeFileSync} from 'node:fs';
 import {validSourceRef} from '../src/otzaria.js';
 const [input,output]=process.argv.slice(2);
+if(!process.argv.includes('--small-local-test'))throw Error('Use the R2 archive importer for production; legacy SQL mode is for small local tests only.');
 if(!input||!output)throw Error('Usage: node scripts/prepare-otzaria.mjs approved.json import.sql');
 const data=JSON.parse(readFileSync(input,'utf8'));
 function required(v,max){if(typeof v!=='string'||!v.trim()||v.length>max||v.includes('\0'))throw Error('Invalid or missing required field');return v;}
