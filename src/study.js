@@ -17,8 +17,8 @@ const livingEvent="(e.entity_type<>'editorial' OR EXISTS(SELECT 1 FROM editorial
 const publicEvent="e.action NOT IN ('hide','restore','redact','delete') AND e.id>COALESCE((SELECT MAX(x.id) FROM study_events x WHERE x.entity_type=e.entity_type AND x.entity_id=e.entity_id AND x.action IN ('hide','restore','redact','delete')),0) AND (("+livingEvent+") OR (e.action='author-delete' AND ("+active('n')+" OR (e.entity_type='node' AND n.kind='branch' AND NOT EXISTS(SELECT 1 FROM study_nodes a WHERE a.id IN (n.parent_id,n.topic_id) AND a.archived=1)))))";
 const qualifying="(w.level=3 OR (w.level=2 AND e.action IN ('create','restore')) OR (w.level>=1 AND (e.target_user_id=w.user_id OR e.author_id=w.user_id)))";
 const eventVisible=publicEvent;
-const eventSelect="SELECT e.id,e.node_id,e.topic_id,e.entity_type,e.entity_id,e.action,e.created_at,actor.display_name AS actor,n.kind,n.payload FROM study_events e JOIN study_nodes n ON n.id=e.node_id LEFT JOIN users actor ON actor.id=e.actor_id ";
-const eventView=e=>({id:e.id,nodeId:e.node_id,topicId:e.topic_id,type:e.entity_type,entityId:e.entity_id,action:e.action,date:e.created_at,actor:e.actor||'עורך',title:JSON.parse(e.payload).title,kind:e.kind});
+const eventSelect="SELECT e.id,e.node_id,e.topic_id,e.entity_type,e.entity_id,e.action,e.created_at,actor.display_name AS actor,n.kind,n.payload,e.author_id,CASE WHEN e.entity_type='proof' THEN (SELECT pp.resource_id FROM study_proof_posts pp WHERE pp.id=e.entity_id) END AS resource_id FROM study_events e JOIN study_nodes n ON n.id=e.node_id LEFT JOIN users actor ON actor.id=e.actor_id ";
+const eventView=e=>({id:e.id,nodeId:e.node_id,topicId:e.topic_id,type:e.entity_type,entityId:e.entity_id,authorId:e.author_id||null,resourceId:e.resource_id||null,action:e.action,date:e.created_at,actor:e.actor||'עורך',title:JSON.parse(e.payload).title,kind:e.kind});
 const readNode=async(db,id,kind,fail,includeArchived=false)=>{
  if(typeof id!=='string'||id.length>80)fail(404,'הפריט לא נמצא.');
  const n=await first(db,'SELECT n.* FROM study_nodes n WHERE n.id=? '+(includeArchived?'':' AND '+active('n')),id);

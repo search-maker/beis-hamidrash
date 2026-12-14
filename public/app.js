@@ -1354,7 +1354,7 @@ document.addEventListener('click',async e=>{
  const copy=e.target.closest('[data-copy-id]');
  if(copy){e.preventDefault();const root=copy.closest('[data-content-id]'),d=copy.dataset;
   const chosen=window.getSelection(),selection=chosen?.toString().trim();
-  const text=selection&&root?.contains(chosen.anchorNode)&&root?.contains(chosen.focusNode)?selection:[...root.querySelectorAll('[data-quote-body],p.study-text')].filter(x=>x.closest('[data-content-id]')===root).map(x=>x.textContent).join('\n');
+  const text=selection&&root?.contains(chosen.anchorNode)&&root?.contains(chosen.focusNode)?selection:[...(root||copy.closest('article')||copy.parentElement).querySelectorAll('[data-quote-body],p.study-text')].filter(x=>(!root||x.closest('[data-content-id]')===root)).map(x=>x.textContent).join('\n');
   const bid=branch?.id||'',tail=d.copyType==='proof'?d.copyResource:d.copyUser,link=location.origin+location.pathname+'#'+topic.id+'/'+bid+'/'+d.copyType+'/'+d.copyId+'/'+tail;
   try{await navigator.clipboard.writeText(text+'\n— '+d.copyAuthor+' · '+topic.title+' · '+(branch?.shortTitle||'')+'\n'+link);toast('הועתק בצירוף שם הכותב וקישור.')}catch{modal('העתקת הדברים',`<textarea readonly rows="9" style="width:100%">${esc(text+'\n— '+d.copyAuthor+'\n'+link)}</textarea>`)}return
  }

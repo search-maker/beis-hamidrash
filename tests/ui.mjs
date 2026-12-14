@@ -28,6 +28,7 @@ try{
  await expect(owner.locator('#latestFilters [name=author]')).toBeVisible();
  await expect(owner.locator('#main [data-report-id="site"]')).toBeAttached();
  await owner.locator('#close').click();
+ await owner.locator('#siteIntro').click();await expect(owner.locator('#modalTitle')).toHaveText('כללי בית המדרש');await owner.locator('#close').click();
  await owner.locator('#account').click();
  await owner.locator('[name=name]').fill('עורך הבדיקה');
  await owner.locator('[name=email]').fill('ui-owner@example.test');
@@ -58,6 +59,7 @@ try{
  await owner.locator('.post.mine [data-edit]').click();
  await owner.locator('[name=thesis]').fill('עמדה מעודכנת מתוך ממשק האתר — ב״מ עא ע״ב');await owner.locator('#posForm [type=submit]').click();
  await expect(owner.locator('.post.mine')).toContainText('עמדה מעודכנת מתוך ממשק האתר');
+ await owner.locator('#cleanReading').click();await expect(owner.locator('body')).toHaveClass(/clean-reading/);await expect(owner.locator('.post.mine .postactions')).toBeHidden();await owner.locator('#cleanReading').click();
  // Verify a real citation link opens the source reader and displays the allowed Hebrew version.
  const citation=owner.locator('.post.mine a[data-torah-ref="Bava Metzia.71b"]');
  await expect(citation).toHaveCount(1);
@@ -78,6 +80,13 @@ try{
  await expect(owner.locator('#latestRows .latest-entry[data-event-action="create"]').filter({hasText:'עמדת בדיקה מתוך ממשק האתר'})).toBeVisible();
  await editedLatest.locator('[data-event-nav]').click();
  await expect(owner.locator('.post.mine.focused-content')).toContainText('עמדה מעודכנת מתוך ממשק האתר');
+ await owner.locator('#main .study-tools details summary').click();
+ for(const [id,title] of [['questionIndex','מפתח הקושיות והשאלות'],['bookIndex','מפתח ספרים ומחברים'],['studyEvidence','מפתח הראיות והפוסקים'],['studyVerdicts','מצב בירור הראיות'],['studyChanges','יומן השינויים'],['studyPrint','הדפסת הסוגיה כקונטרס']]){
+   await owner.locator('#'+id).click();await expect(owner.locator('#modalTitle')).toHaveText(title);await owner.locator('#close').click();
+ }
+ await owner.locator('#studyBookmark').click();await expect(owner.locator('#toast')).toContainText('נשמר בסימניות');
+ await owner.locator('#main h1').locator('..').getByRole('button',{name:'דיווח לגבאי',exact:true}).first().click();
+ await expect(owner.locator('#reportForm')).toBeVisible();await owner.locator('#reportForm [name=reason]').fill('בדיקת דיווח בענף');await owner.locator('#reportForm [type=submit]').click();await expect(owner.locator('#toast')).toContainText('הפנייה התקבלה');
 
  await member.goto(base+'/#'+tid+'/'+bid);await member.locator('#account').click();await member.locator('#regAlt').click();
  await member.locator('[name=name]').fill('משתתף הבדיקה');await member.locator('[name=email]').fill('ui-member@example.test');
@@ -100,6 +109,9 @@ try{
  await owner.locator('#adminAccessButton').click();
  await expect(owner.locator('#main h1')).toHaveText('ניהול בית המדרש');
  await expect(owner.locator('#adminUsers')).toContainText('ממתין לאישור הגבאי');
+ await owner.locator('#adminReports').click();await expect(owner.locator('#modalBody')).toContainText('בדיקת דיווח בענף');await owner.locator('[data-report-review]').first().click();await expect(owner.locator('#reviewReportForm')).toBeVisible();await owner.locator('#reviewReportForm [name=note]').fill('טופל בבדיקה');await owner.locator('#reviewReportForm [type=submit]').click();await expect(owner.locator('#modalTitle')).toHaveText('פניות לעיון הגבאים');await owner.locator('#reportFilter').selectOption('closed');await expect(owner.locator('#modalBody')).toContainText('טופל בבדיקה');await owner.locator('#close').click();
+ await owner.locator('#adminActivityAudit').click();await expect(owner.locator('#modalTitle')).toHaveText('יומן תוכן ומחיקות — לגבאים בלבד');await owner.locator('#close').click();
+ await owner.locator('#adminMetrics').click();await expect(owner.locator('#modalTitle')).toHaveText('פעילות הסוגיות');await expect(owner.locator('#modalBody')).toContainText('בין השמשות');await owner.locator('#close').click();
  assert.equal(new URL(owner.url()).hash,'#admin');
  owner.once('dialog',d=>d.accept());
  await owner.locator('#adminUsers .adminitem').filter({hasText:memberHandle}).getByRole('button',{name:'אישור לכתיבה',exact:true}).click();
@@ -165,6 +177,9 @@ try{
  await expect(member.locator('#main h1')).toHaveText('סוגיה שנוסדה בידי משתתף');
  await member.locator('#start').click();
  await expect(member.locator('#main h1')).toHaveText('בירור ראשון');
+ await member.getByRole('button',{name:'מחיקת הענף שלי',exact:true}).waitFor({state:'visible'});
+ member.once('dialog',d=>d.dismiss());await member.getByRole('button',{name:'מחיקת הענף שלי',exact:true}).click();
+ await expect(member.locator('#main h1')).toHaveText('בירור ראשון');
  const communityHash=await member.evaluate(()=>location.hash);
  await member.locator('#addBranchEvidence').click();
  await member.locator('#studyResourceForm [name=title]').fill('ראיה של המשתתף');
@@ -196,6 +211,18 @@ try{
  await owner.locator('#proofReplyForm [name=body]').fill('יישוב על דברי המשתתף');
  await owner.locator('#proofReplyForm [type=submit]').click();
  await expect(owner.locator('#proofThread')).toContainText('יישוב על דברי המשתתף');await owner.locator('#close').click();
+ // The author may not remove a proof after another user has answered it.
+ await member.locator('[data-open-proof]').first().click();
+ await member.locator('#proofRemove').click();
+ await expect(member.locator('#toast')).toContainText('כבר השתתפו');await member.locator('#close').click();
+ await owner.locator('#backChapter').click();
+ await expect(owner.locator('#main')).toContainText('שאלת הסוגיה');
+ const clear=owner.locator('[data-clear-summary]').first();await expect(clear).toBeVisible();
+ owner.once('dialog',d=>d.accept());await clear.click();
+ await expect(owner.locator('#main')).not.toContainText('שאלת הסוגיה');
+ await owner.locator('[data-open-node]').first().click();await expect(owner.locator('#main h1')).toHaveText('בירור ראשון');
+ await expect(owner.locator('#main')).not.toContainText('שאלת הסוגיה');
+ await expect(owner.locator('#main')).toContainText('ראיה של המשתתף');
  assert.equal(await member.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
 
  // Check private correspondence from a phone and from the desktop, independently of public discussions.
