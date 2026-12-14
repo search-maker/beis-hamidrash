@@ -224,7 +224,9 @@ try{
  assert.equal(await member.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
  await member.locator('#close').click();
  await member.goto(base+'/#'+tid+'/'+bid);await owner.goto(base+'/#'+tid+'/'+bid);
- await owner.locator('#account').click();await owner.locator('#adminOpen').click();await owner.locator('#adminFilter').selectOption('all');
+ await expect(owner.locator('#write')).toBeEnabled();
+ await expect(member.locator('#write')).toBeEnabled();
+ await owner.locator('#account').click();await owner.locator('#adminOpen').click();await expect(owner.locator('#adminFilter')).toBeVisible();await owner.locator('#adminFilter').selectOption('all');
  await owner.locator('#adminUsers .adminitem').filter({hasText:memberHandle}).getByRole('button',{name:'מינוי למנהל',exact:true}).click();
  await owner.locator('#roleForm [name=currentPassword]').fill(pass);await owner.locator('#roleForm [type=submit]').click();
  await expect(owner.locator('#adminUsers .adminitem').filter({hasText:memberHandle})).toContainText('הסרת הרשאת ניהול');

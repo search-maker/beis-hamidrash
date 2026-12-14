@@ -31,7 +31,7 @@ async function select(tid,bid=null,hash=true,focus=null){
 const previousId=bid;bid=mergedAliases.get(bid)||bid;if(previousId&&previousId!==bid)toast('הענף מוזג; מוצג הענף המאוחד.');branchPage=0;branchAuthor=focus?.user_id||null;branchComments=0;branchFocus=focus;
  const nextTopic=data.topics.find(t=>t.id===tid);
  if(!nextTopic){showHome(hash);toast('הסוגיה אינה גלויה כעת.');return}
- atAdmin=false;adminSerial++;atHome=false;topic=nextTopic;
+ if(atAdmin)adminSerial++;atAdmin=false;atHome=false;topic=nextTopic;
  const f=flat(topic).find(x=>x.b.id===bid);
  branch=f?.b||null;chapter=f?.c||topic.chapters.find(c=>c.id===bid)||null;
  if(bid&&!branch&&!chapter)toast('הפריט אינו גלוי כעת.');
@@ -609,7 +609,7 @@ function installDraft(form){
 const proofKinds={"support":"חיזוק הראיה","objection":"דחייה / קושיה","answer":"יישוב / תשובה","question":"בקשת בירור","clarification":"הבהרה"},verdicts={"agree":"מסכים","disagree":"חולק","uncertain":"טעון בירור"};
 function showHome(hash=true){
  navigationSerial++;flushWritingDrafts();
- atAdmin=false;adminSerial++;atHome=true;topic=data.topics[0];branch=null;chapter=null;seq++;live={positions:[],comments:[],editorial:null};opened.clear();
+ if(atAdmin)adminSerial++;atAdmin=false;atHome=true;topic=data.topics[0];branch=null;chapter=null;seq++;live={positions:[],comments:[],editorial:null};opened.clear();
  if(hash)history.pushState(null,'','#home');render();if(hash)scrollTo(0,0);
 }
 function renderHome(){
