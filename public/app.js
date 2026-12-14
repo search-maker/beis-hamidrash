@@ -1446,7 +1446,6 @@ window.addEventListener('beforeunload',e=>{if([...activeDrafts].some(x=>x.dirty(
 notice('טוען את בית המדרש…');label();
 (async()=>{try{await refreshMe();await loadStudyTree();}finally{booting=false;fromHash();label();if(preview)notice('תוכן בית המדרש זמין באתר המחובר לשרת.');updateStudyBadge()}})().catch(e=>{notice('אירעה תקלה בטעינת האתר. נסו לרענן את הדף.');console.error(e)});
 setInterval(()=>{if(!document.hidden){updateStudyBadge();updatePrivateBadge();updateAdminBadge()}},30000);
-})();
 
 async function showSourceLibrary(){
  modal('ספריית המקורות','<form id="librarySearch" class="formgrid"><label>שם הספר<input name="query" maxlength="100"></label><button class="btn" type="submit">חיפוש</button></form><div id="libraryResults" aria-live="polite"></div>');
@@ -1467,3 +1466,5 @@ document.addEventListener('DOMContentLoaded',async()=>{
  const button=document.querySelector('#sourceLibrary');if(!button)return;
  try{const result=await api('source-library?q=');if(result.active){button.hidden=false;button.onclick=showSourceLibrary;}}catch{}
 });
+
+})();
