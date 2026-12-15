@@ -1,0 +1,27 @@
+name: Bedek Habayit inbox
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '35 13 * * 0-5'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/feedback-inbox.yml'
+      - 'scripts/feedback-inbox.mjs'
+      - 'src/feedback-notices.json'
+      - 'docs/feedback-maintenance.md'
+permissions:
+  contents: read
+concurrency:
+  group: feedback-inbox
+  cancel-in-progress: false
+jobs:
+  read-public-feedback:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node scripts/feedback-inbox.mjs
