@@ -631,6 +631,10 @@ async function latestStudy(before=null,unread=false,filters={topicId:'',author:'
   const remember=(anchor,offset=0)=>{latestResume={unread,filters:{...filters},anchor,offset};$('#latestShortcut').textContent='חזרה לחידושים'};
   scrollTo(0,0);
   rows.addEventListener('click',ev=>{const entry=ev.target.closest('[data-latest-id]');if(entry&&ev.target.closest('button,a'))remember(Number(entry.dataset.latestId),entry.getBoundingClientRect().top)},true);
+  rows.addEventListener('click',ev=>{
+   if(ev.defaultPrevented||ev.ctrlKey||ev.metaKey||ev.shiftKey||ev.altKey||ev.target.closest('a,button,input,select,textarea,label,[role=button],.torah-reference')||window.getSelection()?.toString())return;
+   ev.target.closest('.latest-clickable')?.querySelector('.latest-title')?.click();
+  });
   if(restored){const entry=rows.querySelector('[data-latest-id="'+resume.anchor+'"]');if(entry)requestAnimationFrame(()=>{if(rows.isConnected)scrollBy(0,entry.getBoundingClientRect().top-(resume.offset||0))});}
   $('#latestNewest').onclick=()=>{latestResume=null;$('#latestShortcut').textContent='מה נתחדש';latestStudy()};
   wire('#latestFilters',async f=>latestStudy(null,unread,{topicId:val(f,'topicId'),author:val(f,'author').trim()}));
@@ -1048,20 +1052,48 @@ function studyEventRow(e){
  if(['redact','delete','hide','restore'].includes(e.action))return '';
  return `<div class="study-event ${e.unread?'study-unread':''}"><div><strong>${esc(e.title)}</strong><small>${esc(studyEventLabel(e))} · ${esc(e.actor)} · ${esc(fmt(e.date))}</small></div><div class="study-buttons">${e.action==='author-delete'?'':`<button class="mini-btn" data-event-nav="${esc(e.id)}">לפתיחה</button>`}${e.type==='node'&&e.action==='create'?'':`<button class="mini-btn" data-event-hist="${esc(e.id)}">גרסאות</button>`}${reportLink(e.type==='editorial'?'node':e.type,e.type==='editorial'?e.nodeId:e.entityId)}</div></div>`;
 }
+function latestFields(snapshot,event){
+ const fields=historyFields(snapshot);
+ // Only actual reader-facing content belongs in the public activity stream.
+ const allowed=new Set(['title','intro','subtitle','summary','thesis','evidence','rebuttal','sources','text','body','quotation','claim','reply','source','scholar','arguments','references','editorNote','agreements','questions','label','url']);
+ return new Map([...fields].filter(([key,f])=>{
+  const parts=key.split('.').filter(k=>k!=='payload'&&!/^\d+$/.test(k));
+  if(!parts.length||!parts.every(k=>allowed.has(k)))return false;
+  if(event.type==='node'&&event.action==='create'&&parts.at(-1)==='title'&&parts.length===1)return false;
+  return true;
+ }));
+}
+function latestEventHref(e){
+ const bid=['branch','chapter'].includes(e.kind)?e.nodeId:'';
+ let hash='#'+encodeURIComponent(e.topicId)+(bid?'/'+encodeURIComponent(bid):'');
+ if(['position','comment'].includes(e.type))hash+='/'+e.type+'/'+encodeURIComponent(e.entityId)+'/'+encodeURIComponent(e.authorId||'');
+ else if(e.type==='summary'||e.type==='resource'||e.type==='proof'){
+  if(!bid)hash+='/';
+  hash+='/'+e.type+'/'+encodeURIComponent(e.entityId)+(e.type==='proof'?'/'+encodeURIComponent(e.resourceId||''):'');
+ }
+ return hash;
+}
 function latestEventMarkup(e){
- const topicLine=e.topicTitle&&e.topicTitle!==e.title?`<div class="muted latest-topic">${esc(e.topicTitle)}</div>`:'';
- let content;
  if(['redact','delete','hide','restore'].includes(e.action))return '';
- if(e.action==='author-delete')content=historyDiff(e.before,null);
- else if(e.before&&e.after)content=historyDiff(e.before,e.after);
- else if(e.after){
-  const fields=[...historyFields(e.after).values()].filter(f=>f.value.trim()&&!['הוסר','סדר','מצב','צד'].includes(f.label));
-  content=fields.map(f=>`<div class="latest-field"><h4>${esc(f.label)}</h4><p class="study-text">${citeText(f.value)}</p></div>`).join('')||'<p class="muted">לפתיחת הפריט לחצו על הכפתור שלעיל.</p>';
- }else content='<p class="muted">אין נוסח שמור להצגה בעדכון זה. אפשר לפתוח את הפריט.</p>';
- return `<article class="latest-entry ${e.unread?'study-unread':''}" data-event-action="${esc(e.action)}" data-latest-id="${esc(e.id)}">${topicLine}${studyEventRow(e)}<div class="latest-content">${content}</div></article>`;
+ const topicLine=e.topicTitle&&e.topicTitle!==e.title?`<div class="muted latest-topic">${esc(e.topicTitle)}</div>`:'';
+ const linkable=e.action!=='author-delete';
+ const title=linkable?`<a class="latest-title" data-event-nav="${esc(e.id)}" href="${esc(latestEventHref(e))}">${esc(e.title)}</a>`:`<strong>${esc(e.title)}</strong>`;
+ const head=`<div class="study-event ${e.unread?'study-unread':''}"><div>${title}<small>${esc(studyEventLabel(e))} · ${esc(e.actor)} · ${esc(fmt(e.date))}</small></div><div class="study-buttons">${e.type==='node'&&e.action==='create'?'':`<button class="mini-btn" data-event-hist="${esc(e.id)}">גרסאות</button>`}${reportLink(e.type==='editorial'?'node':e.type,e.type==='editorial'?e.nodeId:e.entityId)}</div></div>`;
+ let content='';
+ const view=s=>latestFields(s,e);
+ if(e.action==='author-delete'||(e.before&&e.after)){
+  const a=view(e.before),b=view(e.after);
+  if([...new Set([...a.keys(),...b.keys()])].some(k=>a.get(k)?.value!==b.get(k)?.value))content=historyDiff(e.before,e.after,view);
+ }else if(e.after){
+  const fields=[...view(e.after).values()].filter(f=>f.value.trim());
+  content=fields.map(f=>`<div class="latest-field"><h4>${esc(f.label)}</h4><p class="study-text">${citeText(f.value)}</p></div>`).join('');
+ }
+ return `<article class="latest-entry ${linkable?'latest-clickable ':''}${e.unread?'study-unread':''}" data-event-action="${esc(e.action)}" data-latest-id="${esc(e.id)}">${topicLine}${head}${content?`<div class="latest-content">${content}</div>`:''}</article>`;
 }
 function wireStudyEvents(events,root){
- root.querySelectorAll('[data-event-nav]').forEach(b=>b.onclick=async()=>{
+ root.querySelectorAll('[data-event-nav]').forEach(b=>b.onclick=async ev=>{
+  if(b.tagName==='A'&&(ev.ctrlKey||ev.metaKey||ev.shiftKey||ev.altKey||ev.button!==0))return;
+  ev.preventDefault();
   const e=events.find(x=>String(x.id)===b.dataset.eventNav);if(!e)return;
   const t=data.topics.find(t=>t.id===e.topicId);
   if(!t){toast('הפריט אינו גלוי כעת.');return}
@@ -1100,8 +1132,8 @@ function historyFields(s){
  }
  if(s)walk(s);return out;
 }
-function historyDiff(before,after){
- const a=historyFields(before),b=historyFields(after);
+function historyDiff(before,after,fields=historyFields){
+ const a=fields(before),b=fields(after);
  const keys=[...new Set([...a.keys(),...b.keys()])],changed=keys.filter(k=>a.get(k)?.value!==b.get(k)?.value);
  if(!changed.length)return '<p class="muted">לא נמצא שינוי בגוף הדברים.</p>';
  function highlight(x,y){
