@@ -78,7 +78,9 @@ try{
  await expect(editedLatest.locator('ins')).toContainText('עמדה מעודכנת מתוך ממשק האתר');
  await expect(editedLatest.locator('del')).toContainText('עמדת בדיקה מתוך ממשק האתר');
  await expect(owner.locator('#latestRows .latest-entry[data-event-action="create"]').filter({hasText:'עמדת בדיקה מתוך ממשק האתר'})).toBeVisible();
- await editedLatest.locator('[data-event-nav]').click();
+ await expect(editedLatest.locator('a.latest-title')).toHaveAttribute('href',/#.+\/position\//);
+ await expect(editedLatest.getByRole('button',{name:'לפתיחה',exact:true})).toHaveCount(0);
+ await editedLatest.locator('a.latest-title').click();
  await expect(owner.locator('.post.mine.focused-content')).toContainText('עמדה מעודכנת מתוך ממשק האתר');
  await expect(owner.locator('#latestShortcut')).toHaveText('חזרה לחידושים');
  await owner.locator('#latestShortcut').click();await expect(owner.locator('#latestRows .latest-entry[data-event-action="edit"]').filter({hasText:'עמדה מעודכנת מתוך ממשק האתר'})).toBeVisible();await owner.locator('#latestBack').click();
@@ -268,6 +270,11 @@ try{
  await owner.locator('#latestFilters [type=submit]').click();
  await expect(owner.locator('#latestRows .latest-entry[data-event-action="create"]').filter({hasText:'פתיחת ענף'}).filter({hasText:'בירור ראשון'})).toBeVisible();
  await expect(owner.locator('#latestRows')).not.toContainText('שאלת הסוגיה');
+ const createdBranch=owner.locator('#latestRows .latest-entry[data-event-action="create"]').filter({hasText:'פתיחת ענף'}).filter({hasText:'בירור ראשון'});
+ await expect(createdBranch.locator('.latest-content')).toHaveCount(0);
+ await expect(createdBranch).not.toContainText('נספח');
+ await expect(createdBranch).not.toContainText('branch');
+ await expect(createdBranch.locator('a.latest-title')).toBeVisible();
  await owner.locator('#latestBack').click();
  assert.equal(await member.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
 
