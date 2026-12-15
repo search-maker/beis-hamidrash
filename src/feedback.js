@@ -9,16 +9,16 @@ export async function feedbackApi(path,{db,user,d,url,h}){
  const admin=user?.role==='admin'&&user.status==='approved'&&(!!user.email_verified_at||!!(user.is_owner&&!user.email));
  const q=k=>url.searchParams.get(k)||'';
  const page=()=>{const v=q('page')||'1',n=Number(v);if(!/^\d+$/.test(v)||!Number.isSafeInteger(n)||n<1||n>10000)fail(400,'מספר עמוד אינו תקין.');return n};
- const votes=async key=>{const r=await first(db,'SELECT COALESCE(SUM(CASE WHEN value=1 THEN 1 ELSE 0 END),0) AS up,COALESCE(SUM(CASE WHEN value=-1 THEN 1 ELSE 0 END),0) AS down,COALESCE(MAX(CASE WHEN user_id=? THEN value END),0) AS mine FROM feedback_votes WHERE topic_id=?',user?.id||'',key);return r};
+ const votes=async key=>{const r=await first(db,'SELECT COALESCE(SUM(CASE WHEN value=1 THEN 1 ELSE 0 END),0) AS up,COALESCE(SUM(CASE WHEN value=-1 THEN 1 ELSE 0 END),0) AS down,COALESCE(MAX(CASE WHEN user_id=? THEN value END),0) AS mine FROM feedback_votes WHERE topic_id=? AND user_id<>(SELECT user_id FROM feedback_topics WHERE id=feedback_votes.topic_id)',user?.id||'',key);return r};
  const notes=key=>Array.isArray(notices[key])?notices[key]:[];
- const topic=async key=>{if(typeof key!=='string'||key.length>80||!key)fail(400,'מזהה נושא אינו תקין.');const t=await first(db,'SELECT '+topicFields+' FROM feedback_topics t JOIN users u ON u.id=t.user_id WHERE t.id=? AND (t.hidden=0 OR ?=1)',key,+admin);if(!t)fail(404,'הנושא אינו זמין.');return t};
+ const topic=async key=>{if(typeof key!=='string'||key.length>80||!key)fail(400,'מזהה נושא אינו תקין.');const t=await first(db,'SELECT '+topicFields+', CASE WHEN t.user_id=? THEN 1 ELSE 0 END AS own FROM feedback_topics t JOIN users u ON u.id=t.user_id WHERE t.id=? AND (t.hidden=0 OR ?=1)',user?.id||'',key,+admin);if(!t)fail(404,'הנושא אינו זמין.');return t};
  if(path==='feedback/topics'){
   const category=q('category'),status=q('status'),search=q('q').trim(),p=page(),sort=q('sort')||'latest';
   const orders={latest:'lastAt DESC,t.id DESC',oldest:'lastAt ASC,t.id ASC',newest:'t.created_at DESC,t.id DESC',replies:'replies DESC,lastAt DESC,t.id DESC',support:'up DESC,down ASC,lastAt DESC,t.id DESC'};
   if(!Object.hasOwn(orders,sort))fail(400,'מיון אינו תקין.');
   const noticeDates=Object.fromEntries(Object.entries(notices).map(([key,items])=>[key,Array.isArray(items)?items.map(n=>n.date||'').sort().at(-1)||'':'']));
   if((category&&!categories.includes(category))||(status&&!statuses.includes(status))||search.length>100)fail(400,'סינון אינו תקין.');
-  const rows=await all(db,`SELECT t.id,t.title,t.category,t.status,t.hidden,t.created_at AS createdAt,t.updated_at AS updatedAt,MAX(t.created_at,COALESCE((SELECT MAX(r.created_at) FROM feedback_replies r WHERE r.topic_id=t.id AND r.hidden=0),''),COALESCE(nd.value,'')) AS lastAt,u.display_name AS name,(SELECT COUNT(*) FROM feedback_replies r WHERE r.topic_id=t.id AND r.hidden=0) AS replies,(SELECT COUNT(*) FROM feedback_votes v WHERE v.topic_id=t.id AND v.value=1) AS up,(SELECT COUNT(*) FROM feedback_votes v WHERE v.topic_id=t.id AND v.value=-1) AS down FROM feedback_topics t JOIN users u ON u.id=t.user_id LEFT JOIN json_each(?) nd ON nd.key=t.id WHERE (t.hidden=0 OR ?=1) AND (?='' OR t.category=?) AND (?='' OR t.status=?) AND (?='' OR instr(t.title,?)>0 OR instr(t.body,?)>0 OR EXISTS(SELECT 1 FROM feedback_replies r WHERE r.topic_id=t.id AND r.hidden=0 AND instr(r.body,?)>0)) ORDER BY ${orders[sort]} LIMIT 31 OFFSET ?`,JSON.stringify(noticeDates),+admin,category,category,status,status,search,search,search,search,(p-1)*30);
+  const rows=await all(db,`SELECT t.id,t.title,t.category,t.status,t.hidden,t.created_at AS createdAt,t.updated_at AS updatedAt,MAX(t.created_at,COALESCE((SELECT MAX(r.created_at) FROM feedback_replies r WHERE r.topic_id=t.id AND r.hidden=0),''),COALESCE(nd.value,'')) AS lastAt,u.display_name AS name,(SELECT COUNT(*) FROM feedback_replies r WHERE r.topic_id=t.id AND r.hidden=0) AS replies,(SELECT COUNT(*) FROM feedback_votes v WHERE v.topic_id=t.id AND v.user_id<>t.user_id AND v.value=1) AS up,(SELECT COUNT(*) FROM feedback_votes v WHERE v.topic_id=t.id AND v.user_id<>t.user_id AND v.value=-1) AS down FROM feedback_topics t JOIN users u ON u.id=t.user_id LEFT JOIN json_each(?) nd ON nd.key=t.id WHERE (t.hidden=0 OR ?=1) AND (?='' OR t.category=?) AND (?='' OR t.status=?) AND (?='' OR instr(t.title,?)>0 OR instr(t.body,?)>0 OR EXISTS(SELECT 1 FROM feedback_replies r WHERE r.topic_id=t.id AND r.hidden=0 AND instr(r.body,?)>0)) ORDER BY ${orders[sort]} LIMIT 31 OFFSET ?`,JSON.stringify(noticeDates),+admin,category,category,status,status,search,search,search,search,(p-1)*30);
   return json({topics:rows.slice(0,30).map(t=>({...t,noticeCount:notes(t.id).length})),more:rows.length>30});
  }
  if(path==='feedback/topic'){
@@ -30,6 +30,7 @@ export async function feedbackApi(path,{db,user,d,url,h}){
  if(path==='feedback/vote'){
   const t=await topic(d.id);
   if(t.hidden||t.status==='closed')fail(409,'הנושא סגור להצבעה.');
+  if(t.own)fail(403,'אין להצביע על הצעה שהעליתם בעצמכם.');
   if(![-1,0,1].includes(d.value))fail(400,'הצבעה לא תקינה.');
   await rate(db,'feedback-vote:'+user.id,60,3600);
   if(d.value===0)await db.prepare('DELETE FROM feedback_votes WHERE topic_id=? AND user_id=?').bind(t.id,user.id).run();
