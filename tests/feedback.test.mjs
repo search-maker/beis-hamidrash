@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createFixture,setupCode,emailToken} from './fixture.mjs';
+import {feedbackTimeline} from '../src/feedback-timeline.js';
 test('feedback forum is public to read, approved to write, with one mutable vote per account',async t=>{
  const {mf,db,mails}=await createFixture();t.after(()=>mf.dispose());
  let cookie='';
@@ -41,6 +42,15 @@ test('feedback forum is public to read, approved to write, with one mutable vote
  await db.prepare("UPDATE feedback_replies SET created_at='2030-01-01T00:00:00.000Z' WHERE topic_id=?").bind(id).run();
  assert.equal((await call('feedback/topics?sort=latest')).data.topics[0].id,id);
  assert.equal((await call('feedback/topics?sort=newest')).data.topics[0].id,other);
+ const notices=[{body:'Earlier notice',date:'2029-01-01T00:00:00.000Z'},{body:'Later notice',date:'2031-01-01T00:00:00.000Z'}];
+ const ordered=await feedbackTimeline(db,id,false,notices,1);
+ assert.deepEqual(ordered.timeline.map(r=>r.kind),['notice','reply','reply','notice']);
+ assert.equal(ordered.timeline.at(-1).body,'Later notice');
+ const many=Array.from({length:50},(_,i)=>({body:'Notice '+i,date:'2029-01-01T00:00:00.000Z'}));
+ const firstPage=await feedbackTimeline(db,id,false,many,1),secondPage=await feedbackTimeline(db,id,false,many,2);
+ assert.equal(firstPage.timeline.length,50);assert.equal(firstPage.more,true);
+ assert.deepEqual(secondPage.timeline.map(r=>r.kind),['reply','reply']);assert.equal(secondPage.more,false);
+ assert.equal((await call('feedback/topic?id='+id+'&timeline=1',undefined,false)).data.timeline.length,2);
  let detail=await call('feedback/topic?id='+id,undefined,false);assert.equal(detail.data.replies.length,2);assert(!JSON.stringify(detail).includes(email));
  assert.equal((await call('feedback/moderate',{id,action:'hide-reply',replyId:reply.data.id,hidden:true})).status,200);
  detail=await call('feedback/topic?id='+id,undefined,false);assert.equal(detail.data.replies.length,1);
