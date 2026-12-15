@@ -34,6 +34,11 @@ for(let page=1;page<=maxPages;page++){
  if(page===maxPages||!result.topics.length)throw Error('Incomplete topic list');
 }
 const snapshot=[];
+// Check the deployed client and unified timeline, without logging personal data.
+const clientResponse=await fetch(new URL('/feedback.js',origin),{redirect:'error',cache:'no-store',signal:AbortSignal.timeout(25000)});
+if(!clientResponse.ok)throw Error('Feedback client HTTP '+clientResponse.status);
+const client=await clientResponse.text();
+const liveChecks={timelineClient:client.includes("timeline:'1'"),selfVoteExplanationRemoved:!client.includes('אין להצביע על הצעה שהעליתם בעצמכם.'),updateLinkRemoved:!client.includes('פרטי העדכון'),threads:0};
 for(const id of topics){
  let topic=null,votes=null,notices=[],replies=[];const seen=new Set();
  for(let page=1;page<=maxPages;page++){
@@ -52,6 +57,23 @@ for(const id of topics){
   if(!result.more)break;
   if(page===maxPages||!result.replies.length)throw Error('Incomplete thread');
  }
+ // Verify the live timeline matches the existing read-only API, including across pages.
+ const ordered=[];const timelineIds=new Set();
+ for(let page=1;page<=maxPages;page++){
+  const result=await get('topic',{id,page,timeline:1});
+  if(result.topic?.id!==id||!Array.isArray(result.timeline)||typeof result.more!=='boolean')throw Error('Invalid live timeline');
+  for(const entry of result.timeline){
+   if(!['reply','notice'].includes(entry.kind)||typeof entry.id!=='string'||timelineIds.has(entry.id)||entry.hidden||!Number.isFinite(Date.parse(entry.createdAt)))throw Error('Invalid timeline entry');
+   timelineIds.add(entry.id);ordered.push(entry);
+  }
+  if(!result.more)break;
+  if(page===maxPages||!result.timeline.length)throw Error('Incomplete timeline');
+ }
+ const keys=xs=>xs.map(x=>JSON.stringify(x)).sort();
+ const expected=keys([...replies.map(r=>['reply',r.id,r.body,r.createdAt]),...notices.map(n=>['notice',n.body,n.date])]);
+ const actual=keys(ordered.map(e=>e.kind==='reply'?['reply',e.id,e.body,e.createdAt]:['notice',e.body,e.createdAt]));
+ if(JSON.stringify(expected)!==JSON.stringify(actual)||ordered.some((e,i)=>i&&Date.parse(e.createdAt)<Date.parse(ordered[i-1].createdAt)))throw Error('Live timeline differs from thread or is out of order');
+ liveChecks.threads++;
  snapshot.push({topic,votes,notices,replies});
 }
 // JSON encoding escapes newlines and prefix prevents interpreting user text as workflow commands.
@@ -61,4 +83,5 @@ for(const item of snapshot){
  console.log('FEEDBACK_TOPIC '+line({topic:item.topic,votes:item.votes,notices:item.notices}));
  for(const reply of item.replies)console.log('FEEDBACK_REPLY '+line({topicId:item.topic.id,...reply}));
 }
+console.log('FEEDBACK_LIVE_CHECKS '+line(liveChecks));
 console.log('FEEDBACK_END '+line({topics:snapshot.length,replies:snapshot.reduce((n,t)=>n+t.replies.length,0)}));
