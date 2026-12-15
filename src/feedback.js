@@ -1,5 +1,6 @@
 export const feedbackRoutes={'feedback/topics':'GET','feedback/topic':'GET','feedback/create':'POST','feedback/reply':'POST','feedback/moderate':'POST','feedback/vote':'POST'};
 import notices from './feedback-notices.json';
+import { feedbackTimeline } from './feedback-timeline.js';
 const categories=['ideas','bugs','help','other'],statuses=['open','planned','resolved','closed'];
 const all=(db,s,...a)=>db.prepare(s).bind(...a).all().then(r=>r.results);
 const first=(db,s,...a)=>db.prepare(s).bind(...a).first();
@@ -23,6 +24,7 @@ export async function feedbackApi(path,{db,user,d,url,h}){
  }
  if(path==='feedback/topic'){
   const t=await topic(q('id')),p=page();
+  if(q('timeline')==='1')return json({topic:t,votes:await votes(t.id),...await feedbackTimeline(db,t.id,admin,notes(t.id),p)});
   const rows=await all(db,'SELECT r.id,r.body,r.hidden,r.created_at AS createdAt,u.display_name AS name FROM feedback_replies r JOIN users u ON u.id=r.user_id WHERE r.topic_id=? AND (r.hidden=0 OR ?=1) ORDER BY r.created_at,r.id LIMIT 51 OFFSET ?',t.id,+admin,(p-1)*50);
   return json({topic:t,votes:await votes(t.id),notices:notes(t.id),replies:rows.slice(0,50),more:rows.length>50});
  }
